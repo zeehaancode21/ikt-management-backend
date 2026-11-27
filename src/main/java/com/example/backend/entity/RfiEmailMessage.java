@@ -94,20 +94,21 @@ public class RfiEmailMessage {
     /**
      * Sender's email address.
      */
-    @Column(name = "from_address", nullable = false)
+    @Column(name = "from_address", nullable = false, columnDefinition = "TEXT")
     private String fromAddress;
 
     /**
-     * Primary recipient's email address.
+     * Recipient address(es). TEXT, not VARCHAR(255): a real email can have many To addresses with display names, and
+     * a long list failed with "Data too long for column 'to_address'" (the mail could not be linked to the RFI).
      */
-    @Column(name = "to_address", nullable = false)
+    @Column(name = "to_address", nullable = false, columnDefinition = "TEXT")
     private String toAddress;
 
     /**
      * Comma-separated CC recipients, if any (mirrors Rfi.ccEmails). Nullable
      * — most messages have no CC.
      */
-    @Column(name = "cc_address")
+    @Column(name = "cc_address", columnDefinition = "TEXT")
     private String ccAddress;
 
     /**

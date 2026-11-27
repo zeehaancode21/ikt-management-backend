@@ -5,6 +5,7 @@ import com.example.backend.entity.User;
 import com.example.backend.repository.EmployeeProfileRepository;
 import com.example.backend.repository.UserRepository;
 import com.example.backend.security.JwtUtil;
+import com.example.backend.service.RfiEmailAliasService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -32,6 +33,9 @@ public class AuthController {
 
     @Autowired
     private JwtUtil jwtUtil;
+
+    @Autowired
+    private RfiEmailAliasService emailAliasService;
 
     private final BCryptPasswordEncoder encoder = new BCryptPasswordEncoder();
 
@@ -87,6 +91,13 @@ public class AuthController {
         }
         if (repo.findByUsername(username).isPresent()) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Username already exists");
+        }
+        // SECURITY: an email may belong to one person only (RFI access is decided by it).
+        if (request.email() != null && !request.email().isBlank()) {
+            String reason = emailAliasService.whyEmailNotAllowed(username, request.email());
+            if (reason != null) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, reason);
+            }
         }
 
         // ---- create ----

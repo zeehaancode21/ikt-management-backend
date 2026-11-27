@@ -64,7 +64,12 @@ public class RfiAccessInterceptor implements HandlerInterceptor {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Login required");
         }
 
-        RfiParticipantRole role = rfiAccessService.requireParticipant(rfiId, auth.getName());
+        // The project named in the URL must be the project this RFI belongs to. Both checks share ONE read
+        // of the RFI (before: one read for the project, a second one for the role).
+        String projectName = pathVars.get("projectName");
+        RfiParticipantRole role = projectName != null
+                ? rfiAccessService.requireParticipantInProject(rfiId, auth.getName(), projectName)
+                : rfiAccessService.requireParticipant(rfiId, auth.getName());
         request.setAttribute(ROLE_ATTRIBUTE, role);
         return true;
     }

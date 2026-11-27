@@ -27,6 +27,10 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import com.google.api.services.gmail.model.MessagePartBody;
 import com.google.api.client.http.HttpResponseException;
+import com.google.api.client.googleapis.batch.BatchRequest;
+import com.google.api.client.googleapis.batch.json.JsonBatchCallback;
+import com.google.api.client.googleapis.json.GoogleJsonError;
+import com.google.api.client.http.HttpHeaders;
 import com.fasterxml.jackson.core.Base64Variant;
 import com.fasterxml.jackson.core.Base64Variants;
 import com.fasterxml.jackson.core.JsonFactory;
@@ -38,7 +42,6 @@ import com.google.api.client.googleapis.javanet.GoogleNetHttpTransport;
 import com.google.api.client.http.javanet.NetHttpTransport;
 import com.google.api.client.json.gson.GsonFactory;
 import com.google.api.services.gmail.Gmail;
-import com.google.api.services.gmail.GmailScopes;
 import com.google.api.services.gmail.model.Message;
 import com.google.api.services.gmail.model.MessagePart;
 import com.google.api.services.gmail.model.MessagePartHeader;
@@ -641,6 +644,144 @@ public class GmailEmailService {
         return refs;
     }
 
+    // ── "Link from Inbox": browse the caller's own mailbox and pick mails to attach to an RFI ──
+    //
+    // Cost model (why this is cheap for the server and the database):
+    //   * the FILTERING is done by Gmail itself (search query), so we never pull the inbox;
+    //   * only ONE page (default 15) is read, as headers + snippet (format=metadata) in ONE
+    //     batched HTTP call - no bodies, no attachments;
+    //   * nothing is cached and nothing is saved here. A mail is only stored when the user
+    //     links it (see RfiInboxLinkService), and even then attachments stay in Gmail as pointers.
+
+    /** Header-only view of one mailbox message. Never stored. */
+    public record InboxMessageMeta(String messageId, String threadId, String from, String to, String cc,
+                                   String subject, String snippet, LocalDateTime date,
+                                   boolean likelyHasAttachments, boolean bulk) {
+    }
+
+    /** One page of header-only messages plus Gmail's token for the next page (null = last page). */
+    public record InboxMetaPage(List<InboxMessageMeta> items, String nextPageToken) {
+    }
+
+    /** Only the parts of a message the Inbox list reads (the answer is a lot smaller). */
+    private static final String INBOX_META_FIELDS = "id,threadId,internalDate,snippet,payload(headers)";
+
+    private static final List<String> INBOX_META_HEADERS = java.util.Arrays.asList(
+            "From", "To", "Cc", "Subject", "Content-Type", "List-Unsubscribe", "Precedence", "Auto-Submitted");
+
+    /**
+     * Lists ONE page of messages matching a Gmail search query, header-only.
+     *
+     * @param query     Gmail search query (built by RfiInboxLinkService)
+     * @param pageToken Gmail page token from the previous page, or null for the first page
+     * @param pageSize  messages per page (clamped to 1..50)
+     */
+    public InboxMetaPage listInboxPage(
+            String refreshTokenToUse, String clientIdToUse, String clientSecretToUse,
+            String query, String pageToken, int pageSize) throws Exception {
+        Gmail gmail = buildGmailService(
+                (refreshTokenToUse != null && !refreshTokenToUse.isBlank()) ? refreshTokenToUse : refreshToken,
+                (clientIdToUse != null && !clientIdToUse.isBlank()) ? clientIdToUse : clientId,
+                (clientSecretToUse != null && !clientSecretToUse.isBlank()) ? clientSecretToUse : clientSecret);
+
+        com.google.api.services.gmail.model.ListMessagesResponse response = gmail.users().messages().list("me")
+                .setQ(query)
+                .setFields("messages(id),nextPageToken") // only what we use: smaller, faster answer
+                .setMaxResults((long) Math.max(1, Math.min(50, pageSize)))
+                .setPageToken(pageToken != null && !pageToken.isBlank() ? pageToken : null)
+                .execute();
+
+        List<Message> refs = response.getMessages() != null ? response.getMessages() : new ArrayList<>();
+        if (refs.isEmpty()) {
+            return new InboxMetaPage(new ArrayList<>(), response.getNextPageToken());
+        }
+
+        // Headers of the whole page in ONE batched request (falls back to one call per message).
+        Map<String, Message> byId = Collections.synchronizedMap(new java.util.HashMap<>());
+        try {
+            BatchRequest batch = gmail.batch();
+            JsonBatchCallback<Message> callback = new JsonBatchCallback<Message>() {
+                @Override
+                public void onSuccess(Message m, HttpHeaders responseHeaders) {
+                    byId.put(m.getId(), m);
+                }
+
+                @Override
+                public void onFailure(GoogleJsonError e, HttpHeaders responseHeaders) {
+                    log.debug("Inbox metadata fetch failed for one message: {}", e.getMessage());
+                }
+            };
+            for (Message ref : refs) {
+                gmail.users().messages().get("me", ref.getId())
+                        .setFormat("metadata")
+                        .setFields(INBOX_META_FIELDS)
+                        .setMetadataHeaders(INBOX_META_HEADERS)
+                        .queue(batch, callback);
+            }
+            batch.execute();
+        } catch (Exception batchFailure) {
+            log.debug("Batched inbox fetch failed ({}), falling back to single calls", batchFailure.getMessage());
+            for (Message ref : refs) {
+                if (!byId.containsKey(ref.getId())) {
+                    Message m = gmail.users().messages().get("me", ref.getId())
+                            .setFormat("metadata")
+                            .setFields(INBOX_META_FIELDS)
+                            .setMetadataHeaders(INBOX_META_HEADERS)
+                            .execute();
+                    byId.put(m.getId(), m);
+                }
+            }
+        }
+
+        List<InboxMessageMeta> items = new ArrayList<>();
+        for (Message ref : refs) { // keep Gmail's order (newest first)
+            Message m = byId.get(ref.getId());
+            if (m == null) {
+                continue;
+            }
+            MessagePart payload = m.getPayload();
+            String contentType = headerValue(payload, "Content-Type");
+            String precedence = headerValue(payload, "Precedence");
+            String autoSubmitted = headerValue(payload, "Auto-Submitted");
+            boolean bulk = headerValue(payload, "List-Unsubscribe") != null
+                    || (precedence != null && precedence.toLowerCase().matches(".*(bulk|list|junk).*"))
+                    || (autoSubmitted != null && !autoSubmitted.equalsIgnoreCase("no"));
+            LocalDateTime date = m.getInternalDate() != null
+                    ? LocalDateTime.ofInstant(Instant.ofEpochMilli(m.getInternalDate()), ZoneId.systemDefault())
+                    : null;
+            items.add(new InboxMessageMeta(
+                    m.getId(), m.getThreadId(),
+                    headerValue(payload, "From"), headerValue(payload, "To"), headerValue(payload, "Cc"),
+                    headerValue(payload, "Subject"), unescapeSnippet(m.getSnippet()), date,
+                    contentType != null && contentType.toLowerCase().startsWith("multipart/mixed"),
+                    bulk));
+        }
+        return new InboxMetaPage(items, response.getNextPageToken());
+    }
+
+    /** Gmail snippets come HTML-escaped (&#39; &amp; ...). */
+    private static String unescapeSnippet(String s) {
+        if (s == null) {
+            return "";
+        }
+        return s.replace("&#39;", "'").replace("&quot;", "\"").replace("&lt;", "<")
+                .replace("&gt;", ">").replace("&amp;", "&");
+    }
+
+    /**
+     * Fetches ONE message in full (body text + attachment POINTERS, no file bytes) from the given
+     * account's mailbox. Used when the user links an inbox email to an RFI.
+     */
+    public GmailFetchedMessage fetchMessageById(
+            String messageId, String refreshTokenToUse, String clientIdToUse, String clientSecretToUse) throws Exception {
+        Gmail gmail = buildGmailService(
+                (refreshTokenToUse != null && !refreshTokenToUse.isBlank()) ? refreshTokenToUse : refreshToken,
+                (clientIdToUse != null && !clientIdToUse.isBlank()) ? clientIdToUse : clientId,
+                (clientSecretToUse != null && !clientSecretToUse.isBlank()) ? clientSecretToUse : clientSecret);
+        Message msg = gmail.users().messages().get("me", messageId).setFormat("full").execute();
+        return parseGmailMessage(msg);
+    }
+
     /**
      * Fetches the full attachment bytes from a Gmail message.
      * Used by RfiGmailSyncService to download attachments from incoming replies.
@@ -720,8 +861,54 @@ public class GmailEmailService {
 
     /** JSON reader used to decode Gmail's attachment response as a stream. */
     private static final JsonFactory JSON_FACTORY = new JsonFactory();
-    // Gmail sends URL-safe base64 (- and _), normally without "=" padding; tolerate padding too.
+    // Gmail sends URL-safe base64 (- and _). Gmail sometimes sends it WITH "=" padding and sometimes
+    // without. Jackson's MODIFIED_FOR_URL variant cannot read "=" at all (withPaddingAllowed() does not
+    // change that: the variant has no padding character), which made reading a file fail with
+    // "Illegal character '=' in base64 content". So the "=" characters are removed from the raw stream
+    // first (see PaddingStrippingInputStream) and the data is always decoded as unpadded base64.
     private static final Base64Variant GMAIL_BASE64 = Base64Variants.MODIFIED_FOR_URL.withPaddingAllowed();
+
+    /**
+     * Drops every "=" byte from the stream it wraps. In Gmail's JSON answer {"size":..,"data":".."}
+     * a "=" can only be base64 padding at the end of the data, so removing it leaves unpadded
+     * base64, which GMAIL_BASE64 reads fine. Streams in small chunks: no extra memory.
+     */
+    private static final class PaddingStrippingInputStream extends java.io.FilterInputStream {
+        PaddingStrippingInputStream(InputStream in) {
+            super(in);
+        }
+
+        @Override
+        public int read() throws IOException {
+            int b;
+            do {
+                b = super.read();
+            } while (b == '=');
+            return b;
+        }
+
+        @Override
+        public int read(byte[] buf, int off, int len) throws IOException {
+            if (len == 0) {
+                return 0;
+            }
+            while (true) {
+                int n = in.read(buf, off, len);
+                if (n <= 0) {
+                    return n;
+                }
+                int w = off;
+                for (int i = off; i < off + n; i++) {
+                    if (buf[i] != '=') {
+                        buf[w++] = buf[i];
+                    }
+                }
+                if (w > off) {
+                    return w - off;
+                }
+            }
+        }
+    }
 
     /**
      * An attachment that is being read from Gmail. Call writeTo(...) once, then close().
@@ -753,7 +940,7 @@ public class GmailEmailService {
                 out.write(inlineBytes);
                 return inlineBytes.length;
             }
-            try (JsonParser parser = JSON_FACTORY.createParser(jsonStream)) {
+            try (JsonParser parser = JSON_FACTORY.createParser(new PaddingStrippingInputStream(jsonStream))) {
                 JsonToken token;
                 while ((token = parser.nextToken()) != null) {
                     if (token == JsonToken.FIELD_NAME && "data".equals(parser.getCurrentName())) {
@@ -885,17 +1072,6 @@ public class GmailEmailService {
         }
     }
 
-    /**
-     * Gets the legacy single globally-configured "from" email address.
-     * RfiGmailSyncService no longer calls this — it now uses that RFI's own
-     * sender's Gmail address (from RfiSettings) to determine email
-     * direction (outgoing vs incoming) instead of this single global value.
-     * Left in place only for any other not-yet-updated caller.
-     */
-    public String getConfiguredFromEmail() {
-        return fromEmail;
-    }
-
     // ── Helpers ──────────────────────────────────────────────────────────
 
     /**
@@ -1004,19 +1180,6 @@ public class GmailEmailService {
         }
     }
 
-    /** For tests / diagnostics. */
-    static int cachedClientCount() {
-        synchronized (CLIENT_CACHE) {
-            return CLIENT_CACHE.size();
-        }
-    }
-
-    static void clearClientCache() {
-        synchronized (CLIENT_CACHE) {
-            CLIENT_CACHE.clear();
-        }
-    }
-
     /**
      * Parses a Gmail API Message object into our GmailFetchedMessage DTO.
      */
@@ -1028,11 +1191,14 @@ public class GmailEmailService {
         MessagePart payload = msg.getPayload();
         if (payload != null) {
             List<MessagePartHeader> headers = payload.getHeaders();
+            List<String> authResults = new java.util.ArrayList<>();
             if (headers != null) {
                 for (MessagePartHeader header : headers) {
                     String name = header.getName();
                     String value = header.getValue();
-                    if ("From".equalsIgnoreCase(name)) {
+                    if ("Authentication-Results".equalsIgnoreCase(name)) {
+                        authResults.add(value);
+                    } else if ("From".equalsIgnoreCase(name)) {
                         result.setFromAddress(value);
                     } else if ("To".equalsIgnoreCase(name)) {
                         result.setToAddress(value);
@@ -1049,6 +1215,7 @@ public class GmailEmailService {
                     }
                 }
             }
+            result.setAuthenticatedSender(isSenderAuthenticated(authResults, result.getFromAddress()));
 
             // Extract body
             String bodyText = extractMessageBody(payload);
@@ -1071,6 +1238,77 @@ public class GmailEmailService {
         }
 
         return result;
+    }
+
+    // ── Sender authentication (anti-forgery) ─────────────────────────────
+    private static final Pattern AUTH_DKIM_DOMAIN = Pattern.compile("header\\.(?:i|d)=@?([^\\s;]+)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern AUTH_SPF_FROM = Pattern.compile("smtp\\.mailfrom=([^\\s;]+)", Pattern.CASE_INSENSITIVE);
+
+    /**
+     * Did Gmail verify that this mail really comes from the domain written in its From address?
+     * Only the "Authentication-Results" header ADDED BY GMAIL (it starts with "mx.google.com") is
+     * trusted - a sender can write any other such header into a forged mail. Accepted: DMARC pass,
+     * or DKIM pass / SPF pass for the SAME domain as the From address. (An SPF pass for some other
+     * domain proves nothing, because a forger can pass SPF with his own domain.)
+     */
+    static boolean isSenderAuthenticated(List<String> authResultsHeaders, String fromAddress) {
+        String fromDomain = domainOf(fromAddress);
+        if (fromDomain == null || authResultsHeaders == null) {
+            return false;
+        }
+        for (String header : authResultsHeaders) {
+            if (header == null || !header.trim().toLowerCase().startsWith("mx.google.com")) {
+                continue;
+            }
+            for (String part : header.split(";")) {
+                String seg = part.trim().toLowerCase();
+                if (seg.startsWith("dmarc=pass")) {
+                    return true;
+                }
+                if (seg.startsWith("dkim=pass")) {
+                    java.util.regex.Matcher m = AUTH_DKIM_DOMAIN.matcher(seg);
+                    while (m.find()) {
+                        if (sameOrchildDomain(fromDomain, domainOf(m.group(1)))) {
+                            return true;
+                        }
+                    }
+                } else if (seg.startsWith("spf=pass")) {
+                    java.util.regex.Matcher m = AUTH_SPF_FROM.matcher(seg);
+                    while (m.find()) {
+                        if (sameOrchildDomain(fromDomain, domainOf(m.group(1)))) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /** "Name <a@b.com>" / "a@b.com" / "b.com" -> "b.com" (lower case), or null. */
+    private static String domainOf(String value) {
+        if (value == null) {
+            return null;
+        }
+        String v = value.trim().toLowerCase();
+        int lt = v.lastIndexOf('<');
+        int gt = v.lastIndexOf('>');
+        if (lt >= 0 && gt > lt) {
+            v = v.substring(lt + 1, gt).trim();
+        }
+        int at = v.lastIndexOf('@');
+        String d = at >= 0 ? v.substring(at + 1) : v;
+        d = d.trim();
+        return d.isEmpty() ? null : d;
+    }
+
+    private static boolean sameOrchildDomain(String fromDomain, String authDomain) {
+        if (fromDomain == null || authDomain == null) {
+            return false;
+        }
+        return fromDomain.equals(authDomain)
+                || fromDomain.endsWith("." + authDomain)
+                || authDomain.endsWith("." + fromDomain);
     }
 
     private static final Pattern CHARSET_IN_CONTENT_TYPE = Pattern.compile("charset=\"?([^\";\\s]+)", Pattern.CASE_INSENSITIVE);

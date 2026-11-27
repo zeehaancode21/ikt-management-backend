@@ -17,6 +17,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.server.ResponseStatusException;
 
 import javax.crypto.Cipher;
@@ -25,6 +27,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.util.Base64;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 import java.util.regex.Pattern;
 
@@ -63,13 +66,81 @@ public class RfiSettingsService {
     // repository, so treat every legacy ciphertext as compromised: after the migration has run,
     // rotate the Google OAuth client secret + refresh token, then delete this field and the
     // legacy methods below.
-    @Value("${rfi.legacy-encryption-key:MySecureKeyFor16}")
-    private String legacyKey = "MySecureKeyFor16";
+    // SECURITY: no key is written in the code any more. Supply it ONLY while old values still need
+    // migrating, through the RFI_LEGACY_ENCRYPTION_KEY environment variable, then remove it.
+    @Value("${rfi.legacy-encryption-key:}")
+    private String legacyKey = "";
     private static final String LEGACY_ALGORITHM = "AES";
     
-    private static final Pattern EMAIL_PATTERN
-            = Pattern.compile("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$");
+    // One shared definition of a valid email (see RfiAccessService#VALID_EMAIL).
+    private static final Pattern EMAIL_PATTERN = RfiAccessService.VALID_EMAIL;
     
+    // ==================== Fast credential reads ====================
+    //
+    // Every send / sync / inbox call / automatic reply check needs the same five values (Gmail address,
+    // Client ID, Client Secret, refresh token, "token valid"). They used to be read with FIVE separate
+    // queries, each loading the WHOLE settings row (including the contact lists), i.e. five network
+    // round-trips to Railway before Gmail was even contacted. Now ONE query reads just those columns,
+    // and the result is kept for a few seconds. It is dropped as soon as the settings change
+    // (saveSettings / clearToken / markTokenAsInvalid), so a reconnect or an invalid token applies at once.
+    // Only the still-ENCRYPTED values are kept, a few hundred bytes per user.
+
+    private static final long CREDENTIAL_CACHE_MS = 20_000L;
+    private static final int CREDENTIAL_CACHE_MAX = 200;
+
+    private record CredentialSnapshot(String gmailEmail, String clientId, String encryptedSecret,
+                                      String encryptedToken, Boolean tokenValidFlag, LocalDateTime tokenExpiry) {
+        /** Same rule as RfiSettings#isTokenValid. */
+        boolean usable() {
+            if (tokenValidFlag == null || !tokenValidFlag) {
+                return false;
+            }
+            return tokenExpiry == null || !LocalDateTime.now().isAfter(tokenExpiry);
+        }
+    }
+
+    private record CachedCredentials(long expiresAtMs, CredentialSnapshot value) { }
+
+    private final ConcurrentHashMap<Long, CachedCredentials> credentialCache = new ConcurrentHashMap<>();
+
+    /** Same errors as getRfiSettingsOrThrow: 401 without a user id, 404-style when the user has no settings row. */
+    private CredentialSnapshot credentialsOf(Long userId) {
+        if (userId == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Not authenticated");
+        }
+        long now = System.currentTimeMillis();
+        CachedCredentials hit = credentialCache.get(userId);
+        if (hit != null && hit.expiresAtMs() > now) {
+            return hit.value();
+        }
+        RfiSettingsRepository.CredentialRow row = rfiSettingsRepository.findCredentialRowByUserId(userId)
+            .orElseThrow(() -> new ResourceNotFoundException("RFI settings not found for user: " + userId));
+        CredentialSnapshot snapshot = new CredentialSnapshot(
+            row.getGmailEmail(), row.getGmailClientId(), row.getGmailClientSecret(),
+            row.getGmailRefreshToken(), row.getTokenValid(), row.getTokenExpiryDate());
+        if (credentialCache.size() >= CREDENTIAL_CACHE_MAX) {
+            credentialCache.clear();
+        }
+        credentialCache.put(userId, new CachedCredentials(now + CREDENTIAL_CACHE_MS, snapshot));
+        return snapshot;
+    }
+
+    /** Forget the remembered credentials now AND again after the surrounding transaction commits. */
+    private void evictCredentials(Long userId) {
+        if (userId == null) {
+            return;
+        }
+        credentialCache.remove(userId);
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    credentialCache.remove(userId);
+                }
+            });
+        }
+    }
+
     // ==================== Settings Management ====================
     
     /**
@@ -116,6 +187,7 @@ public class RfiSettingsService {
         }
         
         RfiSettings saved = rfiSettingsRepository.save(settings);
+        evictCredentials(userId);
         log.info("RFI settings saved successfully for user: {}", userId);
         
         return mapToDto(saved);
@@ -159,6 +231,7 @@ public class RfiSettingsService {
         settings.setTokenValid(false);
         
         rfiSettingsRepository.save(settings);
+        evictCredentials(userId);
         log.info("Token cleared for user: {}", userId);
     }
     
@@ -166,46 +239,44 @@ public class RfiSettingsService {
      * Get decrypted token for use in sending emails
      */
     public String getDecryptedToken(Long userId) {
-        RfiSettings settings = getRfiSettingsOrThrow(userId);
+        CredentialSnapshot c = credentialsOf(userId);
         
-        if (settings.getGmailRefreshToken() == null) {
+        if (c.encryptedToken() == null) {
             throw new RuntimeException("No refresh token configured for user");
         }
         
-        if (!settings.getTokenValid()) {
+        if (!Boolean.TRUE.equals(c.tokenValidFlag())) {
             throw new RuntimeException("Token is invalid or expired");
         }
         
-        return decryptToken(settings.getGmailRefreshToken());
+        return decryptToken(c.encryptedToken());
     }
     
     /**
      * Get Gmail email for a user
      */
     public String getGmailEmail(Long userId) {
-        RfiSettings settings = getRfiSettingsOrThrow(userId);
-        return settings.getGmailEmail();
+        return credentialsOf(userId).gmailEmail();
     }
 
     /**
      * Get the user's own OAuth Client ID (not secret, stored as plain text)
      */
     public String getGmailClientId(Long userId) {
-        RfiSettings settings = getRfiSettingsOrThrow(userId);
-        return settings.getGmailClientId();
+        return credentialsOf(userId).clientId();
     }
 
     /**
      * Get the user's own decrypted OAuth Client Secret
      */
     public String getDecryptedClientSecret(Long userId) {
-        RfiSettings settings = getRfiSettingsOrThrow(userId);
+        CredentialSnapshot c = credentialsOf(userId);
 
-        if (settings.getGmailClientSecret() == null) {
+        if (c.encryptedSecret() == null) {
             throw new RuntimeException("No Gmail Client Secret configured for user");
         }
 
-        return decryptToken(settings.getGmailClientSecret());
+        return decryptToken(c.encryptedSecret());
     }
     
     /**
@@ -216,14 +287,8 @@ public class RfiSettingsService {
         RfiSettings settings = getRfiSettingsOrThrow(userId);
         settings.setTokenValid(false);
         rfiSettingsRepository.save(settings);
+        evictCredentials(userId);
         log.warn("Token marked as invalid for user: {}", userId);
-    }
-    
-    /**
-     * Check if settings exist for this user
-     */
-    public boolean settingsExist(Long userId) {
-        return rfiSettingsRepository.existsByUserId(userId);
     }
 
     /**
@@ -231,28 +296,18 @@ public class RfiSettingsService {
      */
     public boolean hasValidSettings(Long userId) {
         try {
-            RfiSettings settings = rfiSettingsRepository.findByUserId(userId).orElse(null);
-            if (settings == null) {
+            if (userId == null) {
                 return false;
             }
-            return settings.getGmailEmail() != null &&
-                   settings.getGmailClientId() != null && !settings.getGmailClientId().isBlank() &&
-                   settings.getGmailClientSecret() != null &&
-                   settings.getGmailRefreshToken() != null && 
-                   settings.isTokenValid();
+            CredentialSnapshot c = credentialsOf(userId); // throws (-> false below) when there is no settings row
+            return c.gmailEmail() != null &&
+                   c.clientId() != null && !c.clientId().isBlank() &&
+                   c.encryptedSecret() != null &&
+                   c.encryptedToken() != null && 
+                   c.usable();
         } catch (Exception e) {
             return false;
         }
-    }
-    
-    /**
-     * Delete all settings for a user (including email contacts)
-     */
-    @Transactional
-    public void deleteSettings(Long userId) {
-        log.info("Deleting RFI settings for user: {}", userId);
-        rfiSettingsRepository.deleteByUserId(userId);
-        log.info("RFI settings deleted for user: {}", userId);
     }
     
     // ==================== Email Contact Management (Merged) ====================
@@ -261,7 +316,7 @@ public class RfiSettingsService {
      * Get all TO contacts (favorited or not), sorted A-Z
      */
     @Transactional(readOnly = true)
-    public List<EmailContactDto> getAllToContacts(Long userId) {
+    private List<EmailContactDto> getAllToContacts(Long userId) {
         RfiSettings settings = getOrCreateRfiSettings(userId);
         return settings.getAllToContacts().stream()
             .map(contact -> EmailContactDto.fromEntity(contact, RfiEmailAddressType.TO))
@@ -272,7 +327,7 @@ public class RfiSettingsService {
      * Get only favorited TO contacts
      */
     @Transactional(readOnly = true)
-    public List<EmailContactDto> getFavoriteToContacts(Long userId) {
+    private List<EmailContactDto> getFavoriteToContacts(Long userId) {
         RfiSettings settings = getOrCreateRfiSettings(userId);
         return settings.getFavoriteToContacts().stream()
             .map(contact -> EmailContactDto.fromEntity(contact, RfiEmailAddressType.TO))
@@ -283,7 +338,7 @@ public class RfiSettingsService {
      * Get all CC contacts (favorited or not), sorted A-Z
      */
     @Transactional(readOnly = true)
-    public List<EmailContactDto> getAllCcContacts(Long userId) {
+    private List<EmailContactDto> getAllCcContacts(Long userId) {
         RfiSettings settings = getOrCreateRfiSettings(userId);
         return settings.getAllCcContacts().stream()
             .map(contact -> EmailContactDto.fromEntity(contact, RfiEmailAddressType.CC))
@@ -294,7 +349,7 @@ public class RfiSettingsService {
      * Get only favorited CC contacts
      */
     @Transactional(readOnly = true)
-    public List<EmailContactDto> getFavoriteCcContacts(Long userId) {
+    private List<EmailContactDto> getFavoriteCcContacts(Long userId) {
         RfiSettings settings = getOrCreateRfiSettings(userId);
         return settings.getFavoriteCcContacts().stream()
             .map(contact -> EmailContactDto.fromEntity(contact, RfiEmailAddressType.CC))
@@ -390,54 +445,10 @@ public class RfiSettingsService {
     }
     
     /**
-     * Manually add or update a TO contact
-     */
-    @Transactional
-    public List<EmailContactDto> addOrUpdateToContact(Long userId, String email) {
-        String normalized = normalizeEmail(email);
-        validateEmail(normalized);
-        
-        RfiSettings settings = getOrCreateRfiSettings(userId);
-        settings.addOrUpdateToContact(normalized, false);
-        rfiSettingsRepository.save(settings);
-        
-        log.info("Added TO contact for user: {}", userId);
-        return getAllToContacts(userId);
-    }
-    
-    /**
-     * Manually add or update a CC contact
-     */
-    @Transactional
-    public List<EmailContactDto> addOrUpdateCcContact(Long userId, String email) {
-        String normalized = normalizeEmail(email);
-        validateEmail(normalized);
-        
-        RfiSettings settings = getOrCreateRfiSettings(userId);
-        settings.addOrUpdateCcContact(normalized, false);
-        rfiSettingsRepository.save(settings);
-        
-        log.info("Added CC contact for user: {}", userId);
-        return getAllCcContacts(userId);
-    }
-    
-    /**
-     * Add or update contact of specific type
-     */
-    @Transactional
-    public List<EmailContactDto> addOrUpdateContact(Long userId, RfiEmailAddressType type, String email) {
-        if (type == RfiEmailAddressType.TO) {
-            return addOrUpdateToContact(userId, email);
-        } else {
-            return addOrUpdateCcContact(userId, email);
-        }
-    }
-    
-    /**
      * Set favorite status for a TO contact
      */
     @Transactional
-    public List<EmailContactDto> setToContactFavorite(Long userId, String email, boolean favorite) {
+    private List<EmailContactDto> setToContactFavorite(Long userId, String email, boolean favorite) {
         String normalized = normalizeEmail(email);
         validateEmail(normalized);
         
@@ -453,7 +464,7 @@ public class RfiSettingsService {
      * Set favorite status for a CC contact
      */
     @Transactional
-    public List<EmailContactDto> setCcContactFavorite(Long userId, String email, boolean favorite) {
+    private List<EmailContactDto> setCcContactFavorite(Long userId, String email, boolean favorite) {
         String normalized = normalizeEmail(email);
         validateEmail(normalized);
         
@@ -481,7 +492,7 @@ public class RfiSettingsService {
      * Delete a TO contact
      */
     @Transactional
-    public List<EmailContactDto> deleteToContact(Long userId, String email) {
+    private List<EmailContactDto> deleteToContact(Long userId, String email) {
         String normalized = normalizeEmail(email);
         validateEmail(normalized);
         
@@ -497,7 +508,7 @@ public class RfiSettingsService {
      * Delete a CC contact
      */
     @Transactional
-    public List<EmailContactDto> deleteCcContact(Long userId, String email) {
+    private List<EmailContactDto> deleteCcContact(Long userId, String email) {
         String normalized = normalizeEmail(email);
         validateEmail(normalized);
         
@@ -552,21 +563,15 @@ public class RfiSettingsService {
     }
 
     private String decryptLegacy(String encryptedToken) throws Exception {
+        if (legacyKey == null || legacyKey.isBlank()) {
+            throw new IllegalStateException("No legacy encryption key is configured");
+        }
         byte[] keyBytes = legacyKey.getBytes(StandardCharsets.UTF_8);
         SecretKeySpec key = new SecretKeySpec(keyBytes, 0, keyBytes.length, LEGACY_ALGORITHM);
         Cipher cipher = Cipher.getInstance(LEGACY_ALGORITHM);
         cipher.init(Cipher.DECRYPT_MODE, key);
         byte[] decrypted = cipher.doFinal(Base64.getDecoder().decode(encryptedToken));
         return new String(decrypted, StandardCharsets.UTF_8);
-    }
-
-    /** Only for tests / the migration: builds a legacy-format value exactly like the old code did. */
-    String encryptLegacyForTest(String plain) throws Exception {
-        byte[] keyBytes = legacyKey.getBytes(StandardCharsets.UTF_8);
-        SecretKeySpec key = new SecretKeySpec(keyBytes, 0, keyBytes.length, LEGACY_ALGORITHM);
-        Cipher cipher = Cipher.getInstance(LEGACY_ALGORITHM);
-        cipher.init(Cipher.ENCRYPT_MODE, key);
-        return Base64.getEncoder().encodeToString(cipher.doFinal(plain.getBytes(StandardCharsets.UTF_8)));
     }
 
     /**

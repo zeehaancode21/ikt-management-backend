@@ -104,6 +104,16 @@ public class RfiSettings {
      */
     @Column(name = "email_cc_contacts", columnDefinition = "JSON")
     private String emailCcContactsJson = "[]";
+
+    /**
+     * Per-project Send To / CC addresses (Settings -> Project Addresses), ONE small JSON object per
+     * user, e.g. {"Project A":{"to":["a@x.com"],"cc":["b@y.com"]}}. No extra table, no extra rows.
+     * Read / written only through RfiProjectContactService (single-column query / UPDATE).
+     * Existing rows get NULL when Hibernate adds the column - the service treats NULL as "{}".
+     */
+    @Column(name = "project_contacts", columnDefinition = "JSON")
+    @Builder.Default
+    private String projectContactsJson = "{}";
     
     /**
      * Timestamp when settings were created
@@ -274,40 +284,6 @@ public class RfiSettings {
                    .filter(EmailContactData::isFavorite)
                    .sorted(Comparator.comparing(EmailContactData::getEmail))
                    .collect(Collectors.toList());
-    }
-    
-    /**
-     * Add or update a TO contact
-     */
-    public void addOrUpdateToContact(String email, boolean favorite) {
-        if (toContacts == null) {
-            toContacts = new HashSet<>();
-        }
-        String normalizedEmail = email.trim().toLowerCase();
-        
-        // Remove if exists (case-insensitive)
-        toContacts.removeIf(c -> c.getEmail().equalsIgnoreCase(normalizedEmail));
-        
-        // Add updated contact
-        toContacts.add(new EmailContactData(normalizedEmail, favorite, LocalDateTime.now()));
-        syncToContactsJson();
-    }
-    
-    /**
-     * Add or update a CC contact
-     */
-    public void addOrUpdateCcContact(String email, boolean favorite) {
-        if (ccContacts == null) {
-            ccContacts = new HashSet<>();
-        }
-        String normalizedEmail = email.trim().toLowerCase();
-        
-        // Remove if exists (case-insensitive)
-        ccContacts.removeIf(c -> c.getEmail().equalsIgnoreCase(normalizedEmail));
-        
-        // Add updated contact
-        ccContacts.add(new EmailContactData(normalizedEmail, favorite, LocalDateTime.now()));
-        syncCcContactsJson();
     }
     
     /**

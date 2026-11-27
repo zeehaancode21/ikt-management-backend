@@ -60,6 +60,14 @@ public class GmailFetchedMessage {
     private String rfcMessageId;
 
     /**
+     * SECURITY: true only when Gmail's own "Authentication-Results" header says this mail really
+     * came from the domain in its From address (DMARC pass, or DKIM / SPF pass for that same
+     * domain). A forged From address is false/null. Used to decide whether an incoming mail may
+     * change an RFI's status automatically.
+     */
+    private Boolean authenticatedSender;
+
+    /**
      * Email subject.
      */
     private String subject;

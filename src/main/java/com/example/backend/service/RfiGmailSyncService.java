@@ -2,7 +2,6 @@ package com.example.backend.service;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.HashMap;
@@ -11,6 +10,12 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -28,14 +33,17 @@ import com.example.backend.entity.Rfi;
 import com.example.backend.entity.RfiActionSource;
 import com.example.backend.entity.RfiEmailDirection;
 import com.example.backend.entity.RfiEmailMessage;
+import com.example.backend.entity.RfiInternalStage;
 import com.example.backend.entity.RfiParticipantRole;
 import com.example.backend.entity.RfiStatus;
+import com.example.backend.entity.RfiTeamType;
 import com.example.backend.entity.User;
 import com.example.backend.repository.RfiEmailMessageRepository;
 import com.example.backend.repository.RfiRepository;
 import com.example.backend.repository.RfiStatusHistoryRepository;
 import com.example.backend.repository.UserRepository;
 
+import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 
 /**
@@ -68,13 +76,19 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public class RfiGmailSyncService {
 
-    // A reply never moves a CLOSED or CANCELLED RFI on its own — the user
-    // has to Reopen it first. See the "RFI STATUS CONTROL" requirement.
-    private static final Set<RfiStatus> AUTO_TRANSITION_BLOCKED = EnumSet.of(RfiStatus.CLOSED, RfiStatus.CANCELLED,
+    // SECURITY switch. true (default): only emails whose sender Gmail verified may change the status
+    // automatically. Set app.rfi.require-authenticated-reply=false to go back to the old behaviour.
+    @org.springframework.beans.factory.annotation.Value("${app.rfi.require-authenticated-reply:true}")
+    private boolean requireAuthenticatedReply = true;
+
+    // A reply never moves a draft (the RFI has not gone to the client yet). A Closed or Cancelled RFI
+    // DOES move: when the client writes back, the RFI becomes "Response Received" and the history says it was
+    // Closed / Cancelled before (see applyIncomingReplyEffects).
+    private static final Set<RfiStatus> AUTO_TRANSITION_BLOCKED = EnumSet.of(
             RfiStatus.INTERNAL_APPROVED, RfiStatus.DRAFTING);
 
     /** "Sync all" does not touch these (nothing can change for them). */
-    private static final Set<RfiStatus> SYNC_ALL_SKIPPED = EnumSet.of(RfiStatus.CLOSED, RfiStatus.CANCELLED,
+    private static final Set<RfiStatus> SYNC_ALL_SKIPPED = EnumSet.of(
             RfiStatus.INTERNAL_APPROVED, RfiStatus.DRAFTING);
 
     @Autowired
@@ -111,11 +125,56 @@ public class RfiGmailSyncService {
     private UserRepository userRepository;
 
     @Autowired
+    private RfiEmailAliasService emailAliasService;
+
+    @Autowired
     private PlatformTransactionManager transactionManager;
 
     /** "Sync all" handles at most this many RFIs per request (keeps one HTTP call under the proxy timeout). */
     @Value("${app.rfi.sync-all.max:50}")
     private int syncAllMax = 50;
+
+    /**
+     * How many RFIs "Sync all" talks to Gmail about at the same time (1 = one by one, the old behaviour).
+     * Waiting for Google is the slow part and uses NO database connection (see syncOne), so a few workers
+     * cut the wall-clock time almost proportionally while memory stays tiny (one Gmail thread per worker).
+     */
+    @Value("${app.rfi.sync-all.parallel:3}")
+    private int syncAllParallel = 3;
+
+    private volatile ExecutorService syncPool;
+    private final AtomicInteger syncThreadNo = new AtomicInteger();
+
+    /** Small daemon pool, created on first use; idle threads die after 30 s, so it costs nothing at rest. */
+    private ExecutorService syncPool() {
+        ExecutorService p = syncPool;
+        if (p == null) {
+            synchronized (this) {
+                p = syncPool;
+                if (p == null) {
+                    int n = Math.max(1, Math.min(syncAllParallel, 6));
+                    ThreadPoolExecutor ex = new ThreadPoolExecutor(n, n, 30, TimeUnit.SECONDS,
+                            new LinkedBlockingQueue<>(), r -> {
+                                Thread t = new Thread(r, "rfi-sync-" + syncThreadNo.incrementAndGet());
+                                t.setDaemon(true);
+                                return t;
+                            });
+                    ex.allowCoreThreadTimeOut(true);
+                    syncPool = ex;
+                    p = ex;
+                }
+            }
+        }
+        return p;
+    }
+
+    @PreDestroy
+    void stopSyncPool() {
+        ExecutorService p = syncPool;
+        if (p != null) {
+            p.shutdownNow();
+        }
+    }
 
     private volatile TransactionTemplate txTemplate;
 
@@ -177,7 +236,8 @@ public class RfiGmailSyncService {
         private final Map<String, SenderCredentials> ok = new HashMap<>();
         private final Map<String, Exception> failed = new HashMap<>();
 
-        SenderCredentials get(String sentBy) throws Exception {
+        // synchronized: "sync all" now runs several RFIs at once, and the two maps are plain HashMaps.
+        synchronized SenderCredentials get(String sentBy) throws Exception {
             String key = sentBy == null ? "" : sentBy.trim();
             if (ok.containsKey(key)) {
                 return ok.get(key);
@@ -274,17 +334,45 @@ public class RfiGmailSyncService {
         // Fills in canModify for this caller (one user lookup for the whole list).
         rfiAccessService.annotate(rfis, username);
 
-        CredentialsCache creds = new CredentialsCache();
-        List<RfiSyncResultDto> results = new ArrayList<>();
+        // Which RFIs will really be synced (same rules as before: caller may modify it, first N only).
+        List<Rfi> todo = new ArrayList<>();
         for (Rfi rfi : rfis) {
             if (!rfi.isCanModify()) {
                 continue;
             }
-            if (results.size() >= syncAllMax) {
+            if (todo.size() >= syncAllMax) {
                 log.info("Sync all for project '{}' stopped at {} RFIs (app.rfi.sync-all.max)", projectName, syncAllMax);
                 break;
             }
-            results.add(syncOne(rfi, false, creds));
+            todo.add(rfi);
+        }
+
+        CredentialsCache creds = new CredentialsCache();
+        List<RfiSyncResultDto> results = new ArrayList<>(todo.size());
+        if (syncAllParallel <= 1 || todo.size() <= 1) {
+            for (Rfi rfi : todo) {
+                results.add(syncOne(rfi, false, creds));
+            }
+            return results;
+        }
+
+        // Gmail calls overlap; the results are still returned in the original (oldest-first) order.
+        // syncOne never throws (it reports problems in the result), and each message is saved in its own
+        // short transaction, so the workers do not interfere with each other.
+        ExecutorService pool = syncPool();
+        List<CompletableFuture<RfiSyncResultDto>> futures = new ArrayList<>(todo.size());
+        for (Rfi rfi : todo) {
+            futures.add(CompletableFuture.supplyAsync(() -> syncOne(rfi, false, creds), pool));
+        }
+        for (int i = 0; i < futures.size(); i++) {
+            Rfi rfi = todo.get(i);
+            try {
+                results.add(futures.get(i).join());
+            } catch (Exception e) {
+                log.warn("Gmail sync worker failed for RFI {} (id={}): {}", rfi.getRfiNumber(), rfi.getId(), e.getMessage());
+                results.add(new RfiSyncResultDto(rfi.getId(), rfi.getRfiNumber(), false, 0,
+                        "Could not read this RFI's Gmail thread right now. Please try again.", rfi));
+            }
         }
         return results;
     }
@@ -359,7 +447,7 @@ public class RfiGmailSyncService {
                         || !seenInThisRun.add(msg.getGmailMessageId())) {
                     continue; // already imported by an earlier sync (or listed twice by two threads)
                 }
-                if (importMessage(rfi.getId(), msg, creds)) {
+                if (importMessage(rfi.getId(), msg, creds, true, false)) {
                     newCount++;
                 }
             }
@@ -418,10 +506,42 @@ public class RfiGmailSyncService {
      * Saves ONE message (+ its attachment pointers) and applies its status effect, in its own short
      * transaction. Returns false when the message was skipped (already stored / duplicate).
      */
-    private boolean importMessage(Long rfiId, GmailFetchedMessage msg, SenderCredentials creds) {
+    /**
+     * Imports a mail the user picked in "Link from Inbox" (see RfiInboxLinkService).
+     *
+     * Same single code path as a normal sync (dedupe, direction, attachment POINTERS only, status
+     * effect, notification), with ONE difference: the RFI's own Gmail thread id is NOT replaced.
+     * The picked mail usually sits in a different Gmail thread (that is exactly why it has to be
+     * linked by hand); the RFI keeps its original thread so "Resubmit / Reply" continue in it and
+     * the Gmail thread ids of two different mailboxes are never mixed up.
+     *
+     * @param userId       account whose mailbox the message was read from
+     * @param username     same account's username (stored on the attachment pointers so the file is
+     *                     later streamed from the right mailbox)
+     * @param mailboxEmail that account's Gmail address (decides INCOMING / OUTGOING)
+     * @return true when the message was stored, false when it was skipped (duplicate)
+     */
+    public boolean importLinkedMessage(Long rfiId, GmailFetchedMessage msg, Long userId, String username, String mailboxEmail) {
+        SenderCredentials creds = new SenderCredentials(userId, username, null, null, null, mailboxEmail);
+        // manualLink = true: a person picked this mail on purpose, so a sender who is not on To/CC
+        // (e.g. the client wrote from another address) still counts as a client reply.
+        return importMessage(rfiId, msg, creds, false, true);
+    }
+
+    /**
+     * @param adoptThread true (normal sync) = an incoming mail that sits in another Gmail thread
+     *                    makes that thread the RFI's thread; false (manual link) = keep the RFI's thread.
+     * @param manualLink  true = the mail was linked by hand (drag and drop from the Inbox tab / Link from
+     *                    Inbox). A sender who is NOT on To/CC is then treated like a To participant for the
+     *                    status, because the person deliberately attached it as the client's answer.
+     */
+    private boolean importMessage(Long rfiId, GmailFetchedMessage msg, SenderCredentials creds,
+                                  boolean adoptThread, boolean manualLink) {
         try {
             Boolean imported = tx().execute(status -> {
-                Rfi rfi = rfiRepository.findById(rfiId).orElse(null);
+                // Row lock: waits for any other change to this RFI (manual status change, reply) to
+                // finish and then reads the newest data, so two changes can never overwrite each other.
+                Rfi rfi = rfiRepository.findByIdForUpdate(rfiId).orElse(null);
                 if (rfi == null) {
                     return Boolean.FALSE;
                 }
@@ -441,12 +561,29 @@ public class RfiGmailSyncService {
                         ? RfiEmailDirection.OUTGOING
                         : RfiEmailDirection.INCOMING;
 
-                if (direction == RfiEmailDirection.INCOMING
+                // FIX: the RFI's thread is switched ONLY when the mail comes from somebody on this RFI's
+                // To / CC list AND Gmail verified the sender. Before, any mail with the same subject
+                // (a forward, a stranger, a look-alike) could move the RFI to a different thread, and
+                // later Resubmit / Reply emails would then go into the wrong conversation.
+                // The mail itself is still saved on the timeline either way (nothing is lost).
+                if (adoptThread
+                        && direction == RfiEmailDirection.INCOMING
                         && msg.getGmailThreadId() != null
                         && !msg.getGmailThreadId().equals(rfi.getGmailThreadId())) {
-                    // The reply landed in a Gmail thread different from the one we tracked at send
-                    // time. Adopt the thread the actual reply is in so future syncs find it directly.
-                    rfi.setGmailThreadId(msg.getGmailThreadId());
+                    RfiParticipantRole senderRole = rfiAccessService.roleOfEmail(rfi, msgFromNormalized);
+                    boolean senderOnToOrCc = senderRole == RfiParticipantRole.TO
+                            || senderRole == RfiParticipantRole.CC;
+                    boolean senderVerified = !requireAuthenticatedReply
+                            || Boolean.TRUE.equals(msg.getAuthenticatedSender());
+                    if (senderOnToOrCc && senderVerified) {
+                        // The reply landed in a Gmail thread different from the one we tracked at send
+                        // time. Adopt the thread the actual reply is in so future syncs find it directly.
+                        rfi.setGmailThreadId(msg.getGmailThreadId());
+                    } else {
+                        log.warn("RFI {}: mail from {} sits in another Gmail thread but was NOT adopted as the RFI's "
+                                + "thread (sender not on To/CC or not verified). It is kept on the timeline only.",
+                                rfi.getRfiNumber(), msgFromNormalized);
+                    }
                 }
 
                 RfiEmailMessage entity = new RfiEmailMessage();
@@ -470,7 +607,7 @@ public class RfiGmailSyncService {
                 emailMessageRepository.saveAndFlush(entity);
 
                 if (direction == RfiEmailDirection.INCOMING) {
-                    applyIncomingReplyEffects(rfi, msg);
+                    applyIncomingReplyEffects(rfi, msg, manualLink);
                 }
                 rfiRepository.save(rfi);
                 return Boolean.TRUE;
@@ -510,20 +647,35 @@ public class RfiGmailSyncService {
      * Applies an inbound email to the RFI's global status.
      *
      * The sender's address is checked against the RFI's To and CC lists:
-     *   - not on either list  -> the email is kept in the timeline (already saved),
-     *                            but it can NOT change the status (read-only rule)
+     *   - not on either list  -> synced automatically: kept in the timeline (already saved) but it can
+     *                            NOT change the status (read-only rule).
+     *                            Linked BY HAND (drag and drop): the client probably wrote from another
+     *                            address, so it counts like a TO reply -> RESPONSE_RECEIVED (or
+     *                            RESUBMITTED when marked as a resubmission), as long as the RFI is open.
      *   - CC participant      -> RESUBMITTED
      *   - TO participant      -> RESPONSE_RECEIVED, or RESUBMITTED when the email is
      *                            marked as a resubmission ([Resubmit] in the subject,
      *                            or the word "resubmit" in the first line)
      *
-     * A CLOSED or CANCELLED RFI is never moved by an email - someone on the
-     * To/CC list has to Reopen it first. This NEVER sets CLOSED.
+     * A client reply to a CLOSED or CANCELLED RFI moves it to Response Received (the history keeps what it was
+     * before). Drafts are never moved, and an internal RFI still in its review steps is moved only by the workflow.
+     * This NEVER sets CLOSED.
      */
-    private void applyIncomingReplyEffects(Rfi rfi, GmailFetchedMessage msg) {
+    private void applyIncomingReplyEffects(Rfi rfi, GmailFetchedMessage msg, boolean manualLink) {
         String senderEmail = RfiAccessService.normalizeEmail(msg.getFromAddress());
         RfiParticipantRole role = rfiAccessService.roleOfEmail(rfi, senderEmail);
 
+        // SECURITY: the From line of an email can be forged. An email that Gmail could not verify
+        // (see GmailEmailService#isSenderAuthenticated) is still stored on the timeline, but it must
+        // not change the status on its own. A person who linked it by hand has vouched for it.
+        if (!manualLink && requireAuthenticatedReply && !Boolean.TRUE.equals(msg.getAuthenticatedSender())) {
+            log.warn("RFI {}: email from {} ignored for status - Gmail could not verify the sender (possible forged From)",
+                    rfi.getRfiNumber(), senderEmail);
+            return;
+        }
+
+        // FIX: the sender is told about a reply ONLY after the From address passed the verification above,
+        // so a forged / unverified email can no longer trigger a "Reply received" notification.
         // Tell the person who SENT the RFI that a reply arrived (they are usually not on To/CC).
         try {
             String rfiSender = rfi.getSentBy();
@@ -542,9 +694,34 @@ public class RfiGmailSyncService {
 
         // roleOfEmail only returns TO/CC/VIEWER (never SENDER), so the sender's own
         // outgoing emails in the thread never trigger an automatic status change.
-        if (role == null || !role.canModify()) {
-            log.info("RFI {}: email ignored for status - sender is not on the To/CC list",
-                    rfi.getRfiNumber());
+        // Sender is not on To/CC. A person who dragged this mail onto the RFI has vouched for it: handle it as a TO
+        // reply. An AUTOMATIC sync accepts it only when it is really part of this RFI's own Gmail conversation, Gmail
+        // verified the sender, and the sender is not one of our own employees (B6: e.g. a colleague of the client
+        // who answers the thread from another address). Anything else stays on the timeline only.
+        boolean unlistedSender = role == null || !role.canModify();
+        boolean acceptedFromThread = false;
+        if (unlistedSender && !manualLink) {
+            acceptedFromThread = senderEmail != null
+                    && Boolean.TRUE.equals(msg.getAuthenticatedSender())
+                    && msg.getGmailThreadId() != null
+                    && msg.getGmailThreadId().equals(rfi.getGmailThreadId())
+                    && emailAliasService.findUserByAnyEmail(senderEmail).isEmpty()
+                    && !senderEmail.equals(RfiAccessService.normalizeEmail(rfi.getSenderEmail()));
+            if (!acceptedFromThread) {
+                log.info("RFI {}: email ignored for status - sender is not on the To/CC list",
+                        rfi.getRfiNumber());
+                return;
+            }
+        }
+        final RfiParticipantRole effectiveRole = unlistedSender ? RfiParticipantRole.TO : role;
+
+        // B8: while an internal RFI is still inside the team's review steps (Checker / Owner), only the workflow
+        // buttons move it. A plain Gmail reply from the Checker must not change the status behind the workflow's back.
+        if (rfi.getTeamType() == RfiTeamType.INTERNAL
+                && rfi.getInternalStage() != null
+                && rfi.getInternalStage() != RfiInternalStage.DISPATCHED) {
+            log.info("RFI {}: email kept on the timeline only - the internal workflow step ({}) decides the status",
+                    rfi.getRfiNumber(), rfi.getInternalStage());
             return;
         }
 
@@ -557,15 +734,52 @@ public class RfiGmailSyncService {
             return;
         }
 
-        boolean explicitResubmit = RfiStatusPolicy.isExplicitResubmit(msg.getSubject(), msg.getBodyText());
-        RfiStatus target = RfiStatusPolicy.statusForReply(role, explicitResubmit);
+        // B2: an email older than the last change a person made in the app must not undo that change
+        // (e.g. an old reply imported late, after the team already resubmitted or closed the RFI).
+        // An email the user linked by hand is their own explicit decision and is not held back.
+        if (!manualLink) {
+            LocalDateTime lastAppChange = statusHistoryRepository
+                    .findFirstByRfiIdAndSourceOrderByChangedAtDesc(rfi.getId(), RfiActionSource.APP)
+                    .map(h -> h.getChangedAt())
+                    .orElse(null);
+            if (lastAppChange != null && !replyTimestamp.isAfter(lastAppChange)) {
+                log.info("RFI {}: email from {} is older than the last status change made in the app - status left as it is",
+                        rfi.getRfiNumber(), senderEmail);
+                return;
+            }
+        }
 
+        boolean explicitResubmit = RfiStatusPolicy.isExplicitResubmit(msg.getSubject(), msg.getBodyText());
+        final RfiStatus before = rfi.getStatus();
+        final boolean wasFinished = before == RfiStatus.CLOSED || before == RfiStatus.CANCELLED;
+        // B12: a client who writes back after the RFI was Closed / Cancelled: it becomes "Response Received".
+        RfiStatus target = wasFinished
+                ? RfiStatus.RESPONSE_RECEIVED
+                : RfiStatusPolicy.statusForReply(effectiveRole, explicitResubmit);
+
+        String note;
+        if (wasFinished) {
+            note = "This RFI was " + before + ", but a reply arrived from " + senderEmail + " (sent "
+                    + replyTimestamp + "), so its status is now Response Received. It was NOT closed automatically.";
+        } else if (acceptedFromThread) {
+            note = "Status set automatically from an email in this RFI's Gmail conversation, sent from " + senderEmail
+                    + ", who is not on the To/CC list (the client may have replied from another address)"
+                    + (explicitResubmit ? ", marked as a resubmission" : "")
+                    + ". The RFI was NOT closed automatically.";
+        } else if (unlistedSender) {
+            note = "Status set from an email linked manually from the Inbox. It was sent from " + senderEmail
+                    + ", which is not on this RFI's To/CC list (the client may have replied from another address)"
+                    + (explicitResubmit ? ", marked as a resubmission" : "")
+                    + ". The RFI was NOT closed automatically.";
+        } else {
+            note = "Status set automatically from an email sent by a " + role + " participant ("
+                    + senderEmail + ")" + (explicitResubmit ? ", marked as a resubmission" : "")
+                    + ". The RFI was NOT closed automatically.";
+        }
+        // Stamped with the email's own date, so the status change sits right after that email on the timeline.
         rfiStatusTransitionService.transition(
-                rfi, target, senderEmail, role, RfiActionSource.EMAIL,
-                "Status set automatically from an email sent by a " + role + " participant ("
-                        + senderEmail + ")" + (explicitResubmit ? ", marked as a resubmission" : "")
-                        + ". The RFI was NOT closed automatically.",
-                false);
+                rfi, target, senderEmail, unlistedSender ? null : role, RfiActionSource.EMAIL,
+                note, false, null, replyTimestamp);
     }
 
     /** Runs the task once the surrounding transaction has committed (or right away if there is none). */

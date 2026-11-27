@@ -80,6 +80,19 @@ public class RfiStatusTransitionService {
     public Rfi transition(Rfi rfi, RfiStatus newStatus, String changedBy,
                           RfiParticipantRole actorRole, RfiActionSource source,
                           String note, boolean recordIfUnchanged, String notifyDetail) {
+        return transition(rfi, newStatus, changedBy, actorRole, source, note, recordIfUnchanged, notifyDetail, null);
+    }
+
+    /**
+     * Same, but the history row is stamped with {@code occurredAt} instead of "now" (null = now). Used when the status
+     * follows an EMAIL that is older than the moment it was added to the RFI (an email linked from the Inbox, an old
+     * RFI): the status change then sits right after that email on the timeline instead of at the very end. A time in
+     * the future is never used.
+     */
+    public Rfi transition(Rfi rfi, RfiStatus newStatus, String changedBy,
+                          RfiParticipantRole actorRole, RfiActionSource source,
+                          String note, boolean recordIfUnchanged, String notifyDetail,
+                          java.time.LocalDateTime occurredAt) {
 
         RfiStatus oldStatus = rfi.getStatus();
         if (oldStatus == newStatus && !recordIfUnchanged) {
@@ -97,6 +110,9 @@ public class RfiStatusTransitionService {
         history.setNote(note);
         history.setActorRole(actorRole);
         history.setSource(source);
+        if (occurredAt != null && occurredAt.isBefore(java.time.LocalDateTime.now())) {
+            history.setChangedAt(occurredAt);
+        }
         statusHistoryRepository.save(history);
 
         // Client share links (read-only RFI pages) refresh as soon as this commits.
@@ -105,10 +121,19 @@ public class RfiStatusTransitionService {
         // ── Work out who to tell (all DB reads happen NOW, inside the transaction) ──
         final String actingUsername = (source == RfiActionSource.APP) ? changedBy : null;
         final String who = (actorRole != null ? actorRole.name() + " participant " : "") + changedBy;
-        final String title = "RFI " + saved.getRfiNumber() + " \u2192 " + newStatus;
-        final String content = "RFI " + saved.getRfiNumber() + " (" + saved.getProjectName()
-                + ") status changed from " + oldStatus + " to " + newStatus + " by " + who + "."
-                + (notifyDetail != null && !notifyDetail.isBlank() ? " " + notifyDetail.trim() : "");
+        // Status unchanged (a reminder, or a follow-up while already in that status): say what happened instead of
+        // "status changed from X to X".
+        final boolean unchanged = oldStatus == newStatus;
+        final String title = unchanged
+                ? "RFI " + saved.getRfiNumber() + ": follow-up sent"
+                : "RFI " + saved.getRfiNumber() + " \u2192 " + newStatus;
+        final String content = unchanged
+                ? "RFI " + saved.getRfiNumber() + " (" + saved.getProjectName() + "): a follow-up message was sent by "
+                        + who + ". Status stays " + newStatus + "."
+                        + (notifyDetail != null && !notifyDetail.isBlank() ? " " + notifyDetail.trim() : "")
+                : "RFI " + saved.getRfiNumber() + " (" + saved.getProjectName()
+                        + ") status changed from " + oldStatus + " to " + newStatus + " by " + who + "."
+                        + (notifyDetail != null && !notifyDetail.isBlank() ? " " + notifyDetail.trim() : "");
         final List<String> participants = rfiAccessService.participantEmails(saved);
 
         // The sender of the RFI is often NOT on To/CC (the recipient is usually an outside

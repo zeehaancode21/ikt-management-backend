@@ -5,6 +5,7 @@ import com.example.backend.entity.User;
 import com.example.backend.repository.EmployeeProfileRepository;
 import com.example.backend.repository.UserRepository;
 import com.example.backend.service.LeavePolicy;
+import com.example.backend.service.RfiEmailAliasService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -35,8 +36,9 @@ public class ProfileController {
 
     @Autowired private EmployeeProfileRepository profileRepo;
     @Autowired private UserRepository userRepo;
+    @Autowired private RfiEmailAliasService emailAliasService;
 
-    private static final long MAX_PICTURE_BYTES = 5L * 1024 * 1024; // 5MB
+    private static final long MAX_PICTURE_BYTES = 2L * 1024 * 1024; // 2MB (the app shrinks pictures to ~50 KB before upload)
 
     private String currentUsername() {
         return SecurityContextHolder.getContext().getAuthentication().getName();
@@ -80,6 +82,33 @@ public class ProfileController {
     @GetMapping("/me")
     public Map<String, Object> getOwnProfile() {
         return toResponse(currentUsername());
+    }
+
+    // ---------- Theme colour (stored on the user's own row in `users`) ----------
+
+    private static final java.util.regex.Pattern HEX_COLOR = java.util.regex.Pattern.compile("^#[0-9a-fA-F]{6}$");
+
+    /** The caller's chosen theme colour ("#rrggbb"); blue when they never picked one. */
+    @GetMapping("/me/theme-color")
+    public Map<String, String> getOwnThemeColor() {
+        String color = userRepo.findThemeColorByUsername(currentUsername())
+            .filter(c -> !c.isBlank())
+            .orElse(User.DEFAULT_THEME_COLOR);
+        return Map.of("themeColor", color);
+    }
+
+    /** Saves the caller's theme colour. Only ever touches the logged-in user's own row. */
+    @PutMapping("/me/theme-color")
+    public Map<String, String> saveOwnThemeColor(@RequestBody Map<String, String> body) {
+        String color = body == null ? null : body.get("themeColor");
+        if (color == null || !HEX_COLOR.matcher(color.trim()).matches()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "themeColor must look like #1a6cf0");
+        }
+        String clean = color.trim().toLowerCase();
+        if (userRepo.setThemeColor(currentUsername(), clean) == 0) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "User not found");
+        }
+        return Map.of("themeColor", clean);
     }
 
     @GetMapping("/{username}")
@@ -132,6 +161,22 @@ public class ProfileController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid email format");
         }
         
+        // SECURITY: RFI access is decided by the email on a person's account, so an address may belong
+        // to ONE person only. Without this, anyone could type a colleague's, a client's or somebody's
+        // old address into their profile and instantly be treated as that person on every RFI.
+        // Refused when the address is: another employee's current address, another employee's OLD
+        // address, or an address that already sits on an RFI (To / CC / sender) - e.g. a client.
+        if (req.email() != null && !req.email().isBlank()) {
+            String wantedEmail = req.email().trim();
+            boolean usedByOtherProfile = profileRepo.existsByEmailIgnoreCaseAndUsernameNot(wantedEmail, username);
+            String reason = usedByOtherProfile
+                    ? "This email address is already used by another employee"
+                    : emailAliasService.whyEmailNotAllowed(username, wantedEmail);
+            if (reason != null) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, reason);
+            }
+        }
+
         // Mobile validation - ONLY validate if provided (not empty/blank)
         if (req.mobileNo() != null && !req.mobileNo().isBlank()) {
             if (!req.mobileNo().matches("\\+?\\d{10,15}")) {
@@ -219,6 +264,12 @@ public class ProfileController {
         user.setEmail(newEmail);
         userRepo.save(user);
 
+        // RFIs keep people's addresses as text: move this person's RFIs to the new address and remember the
+        // old one as an alias, so nothing is lost and a reply from the old address still counts as them.
+        if (!wasMissing) {
+            emailAliasService.applyEmailChange(username, currentEmail, newEmail);
+        }
+
     }
 
     // ---------- Profile picture ----------
@@ -239,7 +290,7 @@ public class ProfileController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "No file provided");
         }
         if (file.getSize() > MAX_PICTURE_BYTES) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Image must be 5MB or smaller");
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Image must be 2MB or smaller");
         }
         String contentType = file.getContentType();
         if (contentType == null || !contentType.startsWith("image/")) {

@@ -41,8 +41,11 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public class RfiReplyAutoCheckService {
 
-    /** Same idea as the manual sync: closed/cancelled/draft RFIs are never moved by an email. */
-    private static final Set<RfiStatus> NOT_WATCHED = EnumSet.of(RfiStatus.DRAFT, RfiStatus.CLOSED, RfiStatus.CANCELLED,
+    /**
+     * Same idea as the manual sync: drafts are never moved by an email. Closed / Cancelled RFIs ARE watched, because
+     * a client reply moves them to "Response Received".
+     */
+    private static final Set<RfiStatus> NOT_WATCHED = EnumSet.of(RfiStatus.DRAFT,
             RfiStatus.INTERNAL_APPROVED, RfiStatus.DRAFTING);
 
     private static final long MIN_GAP_MS = 30_000L;           // at most one real check / user / 30 s

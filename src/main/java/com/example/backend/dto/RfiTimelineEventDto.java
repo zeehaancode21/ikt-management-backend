@@ -4,8 +4,11 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 
+import com.example.backend.config.UtcLocalDateTimeSerializer;
 import com.example.backend.entity.Attachment;
 import com.example.backend.entity.RfiStatus;
+
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
 
 import lombok.AllArgsConstructor;
 import lombok.Data;
@@ -28,6 +31,7 @@ public class RfiTimelineEventDto {
     /**
      * When this event occurred.
      */
+    @JsonSerialize(using = UtcLocalDateTimeSerializer.class)
     private LocalDateTime timestamp;
 
     /**

@@ -29,6 +29,10 @@ public class ProjectStatusServiceImpl implements ProjectStatusService {
     @Autowired
     private JdbcTemplate jdbcTemplate;
 
+    // Tells the public client RFI pages that a project's RFIs changed (used after a rename).
+    @Autowired
+    private PublicRfiShareService publicRfiShareService;
+
     @Override
     public List<String> getAllClients(){
       return projectStatusRepository.getAllClients();
@@ -215,6 +219,31 @@ public class ProjectStatusServiceImpl implements ProjectStatusService {
     public void deleteProjectStatus(Long id) {
         ProjectStatus projectStatus = projectStatusRepository.findProjectStatusById(id)
             .orElseThrow(() -> new ResourceNotFoundException("Project status not found with id: " + id));
+
+        // B10: RFIs, their numbers and the client share links are tied to the project NAME. Deleting the project
+        // while RFIs still exist would leave them behind (still listed under "All projects" / "My RFIs", share links
+        // broken, and a new project with the same name would bring them back), so it is refused with a clear reason.
+        // If another project still carries the same name, the RFIs still belong to it and the delete is allowed.
+        final String normName = projectStatus.getProjectName() == null ? "" : projectStatus.getProjectName().trim().toLowerCase();
+        if (!normName.isEmpty()) {
+            Integer sameNameElsewhere = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM project_status WHERE TRIM(LOWER(project_name)) = ? AND id <> ?",
+                    Integer.class, normName, id);
+            boolean othersKeepName = sameNameElsewhere != null && sameNameElsewhere > 0;
+            if (!othersKeepName) {
+                Integer rfiCount = jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM rfis WHERE TRIM(LOWER(project_name)) = ?", Integer.class, normName);
+                if (rfiCount != null && rfiCount > 0) {
+                    throw new org.springframework.web.server.ResponseStatusException(
+                            org.springframework.http.HttpStatus.CONFLICT,
+                            "This project has " + rfiCount + " RFI(s), so it cannot be deleted. "
+                                    + "Its RFIs would be left behind without a project.");
+                }
+                // No RFIs left to protect: also remove what only existed for this project's RFI screens.
+                jdbcTemplate.update("DELETE FROM rfi_project_contacts WHERE TRIM(LOWER(project_name)) = ?", normName);
+                jdbcTemplate.update("UPDATE rfi_share_links SET is_active = FALSE WHERE project_id = ?", id);
+            }
+        }
         projectStatusRepository.delete(projectStatus);
     }
     
@@ -288,6 +317,52 @@ public class ProjectStatusServiceImpl implements ProjectStatusService {
                 "UPDATE documents SET project_name = ? WHERE TRIM(LOWER(project_name)) = TRIM(LOWER(?))",
                 effectiveNewProjectName, oldProjectName
         );
+
+        // ── RFI module (FIX) ─────────────────────────────────────────────────────────────
+        // RFIs are tied to a project by its NAME (plain text), so a rename must carry them along.
+        // Before, they were left under the old name: the project showed no RFIs, the client's share
+        // link showed an empty page, and the next RFI restarted at RFI#001.
+        // Only the project name is changed. Old email subjects / Gmail threads are NOT touched, so
+        // replies and "Sync Gmail" keep finding the original conversations.
+        if (projectNameChanged) {
+            // Safety: if ANOTHER project's RFIs already use the new name, merging them could create two
+            // RFIs with the same number. Stop (and undo the whole rename) instead of corrupting data.
+            Integer alreadyUsingNewName = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM rfis WHERE TRIM(LOWER(project_name)) = TRIM(LOWER(?))",
+                    Integer.class, effectiveNewProjectName);
+            if (alreadyUsingNewName != null && alreadyUsingNewName > 0) {
+                throw new org.springframework.web.server.ResponseStatusException(
+                        org.springframework.http.HttpStatus.CONFLICT,
+                        "Cannot rename: RFIs already exist under the name \"" + effectiveNewProjectName
+                                + "\". Choose a different project name.");
+            }
+
+            int rfisUpdated = jdbcTemplate.update(
+                    "UPDATE rfis SET project_name = ? WHERE TRIM(LOWER(project_name)) = TRIM(LOWER(?))",
+                    effectiveNewProjectName, oldProjectName);
+
+            // Saved Send To / CC addresses of the project (one row per project name).
+            // Skipped if the new name somehow already has its own row (it has a unique key).
+            int contactsUpdated = jdbcTemplate.update(
+                    "UPDATE rfi_project_contacts SET project_name = ? "
+                            + "WHERE TRIM(LOWER(project_name)) = TRIM(LOWER(?)) "
+                            + "AND NOT EXISTS (SELECT 1 FROM (SELECT id FROM rfi_project_contacts "
+                            + "WHERE TRIM(LOWER(project_name)) = TRIM(LOWER(?))) existing_row)",
+                    effectiveNewProjectName, oldProjectName, effectiveNewProjectName);
+
+            // Client share links: they find the project by id so they keep working; this only
+            // refreshes the name saved on the link for display.
+            jdbcTemplate.update(
+                    "UPDATE rfi_share_links SET project_name = ? WHERE TRIM(LOWER(project_name)) = TRIM(LOWER(?))",
+                    effectiveNewProjectName, oldProjectName);
+
+            log.info(">>> RFI cascade '{}' -> '{}': rfis={}, rfi_project_contacts={}",
+                    oldProjectName, effectiveNewProjectName, rfisUpdated, contactsUpdated);
+
+            // Make the public client pages reload right away instead of waiting for their cache to expire.
+            publicRfiShareService.evictProjectAfterCommit(oldProjectName);
+            publicRfiShareService.evictProjectAfterCommit(effectiveNewProjectName);
+        }
 
         // log.info(">>> Cascade complete for '{}' -> '{}': project={}, work_report={}, change_orders={}, documents={}",
         //         oldProjectName, effectiveNewProjectName, projectRows, workReportsUpdated, changeOrdersUpdated, documentsUpdated);

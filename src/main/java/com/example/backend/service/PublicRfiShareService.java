@@ -422,7 +422,9 @@ public class PublicRfiShareService {
         Instant lastChange = null;
         List<PublicRfiShareDto.Rfi> out = new ArrayList<>(rows.size());
         for (RfiShareReadRepository.RfiRow r : rows) {
-            Instant created = toInstant(r.getCreatedAt());
+            // A client sees the RFI from the moment it was sent to them: the internal phase
+            // (creation date, checker feedback, internal statuses) is never shown.
+            Instant created = toInstant(r.getTransitionedAt() != null ? r.getTransitionedAt() : r.getCreatedAt());
             Instant responded = toInstant(r.getResponseReceivedAt());
             List<PublicRfiShareDto.Event> history = historyByRfi.getOrDefault(r.getId(), List.of());
 
@@ -473,16 +475,33 @@ public class PublicRfiShareService {
             return new HashMap<>();
         }
         List<Long> ids = rows.stream().map(RfiShareReadRepository.RfiRow::getId).toList();
+        // Converted iRFIs: rows older than the transition belong to the internal phase.
+        Map<Long, LocalDateTime> clientVisibleFrom = new HashMap<>();
+        for (RfiShareReadRepository.RfiRow r : rows) {
+            if (r.getTransitionedAt() != null) {
+                clientVisibleFrom.put(r.getId(), r.getTransitionedAt());
+            }
+        }
         List<RfiShareHistoryReadRepository.HistoryRow> history =
                 historyReadRepository.findForRfis(ids, PageRequest.of(0, MAX_HISTORY_ROWS));
 
         // Rows arrive newest-first: keep the newest MAX_HISTORY_PER_RFI per RFI, then flip to oldest-first.
         Map<Long, List<PublicRfiShareDto.Event>> grouped = new HashMap<>();
         for (RfiShareHistoryReadRepository.HistoryRow h : history) {
+            LocalDateTime from = clientVisibleFrom.get(h.getRfiId());
+            if (from != null && h.getChangedAt() != null && h.getChangedAt().isBefore(from)) {
+                continue;   // internal phase: never shown to the client
+            }
+            // The first client-facing row must not reveal the internal-only statuses.
+            com.example.backend.entity.RfiStatus oldStatus = h.getOldStatus();
+            if (from != null && (oldStatus == com.example.backend.entity.RfiStatus.INTERNAL_APPROVED
+                    || oldStatus == com.example.backend.entity.RfiStatus.DRAFTING)) {
+                oldStatus = null;
+            }
             List<PublicRfiShareDto.Event> list = grouped.computeIfAbsent(h.getRfiId(), k -> new ArrayList<>());
             if (list.size() < MAX_HISTORY_PER_RFI) {
                 list.add(new PublicRfiShareDto.Event(
-                        h.getOldStatus() == null ? null : h.getOldStatus().name(),
+                        oldStatus == null ? null : oldStatus.name(),
                         h.getNewStatus() == null ? null : h.getNewStatus().name(),
                         toInstant(h.getChangedAt())));
             }

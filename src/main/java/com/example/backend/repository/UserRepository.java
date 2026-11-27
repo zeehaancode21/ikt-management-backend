@@ -21,32 +21,42 @@ public interface UserRepository extends JpaRepository<User, Long> {
     @Query("SELECT u.id FROM User u WHERE u.rfiAccess = true")
     List<Long> findRfiAccessUserIds();
 
+
     /** The flag for one login. Empty (no such user / NULL column) is treated as "no access". */
     @Query("SELECT u.rfiAccess FROM User u WHERE u.username = :username")
     Optional<Boolean> findRfiAccessByUsername(@Param("username") String username);
 
-    /** Returns rows changed (0 = no such user). Writes only this one column. */
+    /**
+     * Sets the RFI level in ONE statement (so the two flags can never disagree):
+     *   NONE      -> rfiAccess=false, rfiViewOnly=false
+     *   VIEW_ONLY -> rfiAccess=true , rfiViewOnly=true
+     *   ALL       -> rfiAccess=true , rfiViewOnly=false
+     * Returns rows changed (0 = no such user). Writes only these two columns.
+     */
     @Transactional
     @Modifying
-    @Query("UPDATE User u SET u.rfiAccess = :allowed WHERE u.id = :id")
-    int setRfiAccess(@Param("id") Long id, @Param("allowed") boolean allowed);
+    @Query("UPDATE User u SET u.rfiAccess = :access, u.rfiViewOnly = :viewOnly WHERE u.id = :id")
+    int setRfiLevel(@Param("id") Long id, @Param("access") boolean access, @Param("viewOnly") boolean viewOnly);
+
 
     interface ModuleAccessRow {
         Boolean getRfi();
+        Boolean getRfiViewOnly();
         Boolean getProjects();
     }
 
-    @Query("SELECT u.rfiAccess AS rfi, u.projectsAccess AS projects FROM User u WHERE u.username = :username")
+    @Query("SELECT u.rfiAccess AS rfi, u.rfiViewOnly AS rfiViewOnly, u.projectsAccess AS projects FROM User u WHERE u.username = :username")
     Optional<ModuleAccessRow> findModuleAccessByUsername(@Param("username") String username);
 
     /** Only users with at least one switch on (a short list, not every employee). */
     interface ModuleGrantRow {
         Long getId();
         Boolean getRfi();
+        Boolean getRfiViewOnly();
         Boolean getProjects();
     }
 
-    @Query("SELECT u.id AS id, u.rfiAccess AS rfi, u.projectsAccess AS projects FROM User u "
+    @Query("SELECT u.id AS id, u.rfiAccess AS rfi, u.rfiViewOnly AS rfiViewOnly, u.projectsAccess AS projects FROM User u "
             + "WHERE u.rfiAccess = true OR u.projectsAccess = true")
     List<ModuleGrantRow> findModuleGrants();
 
@@ -106,4 +116,14 @@ public interface UserRepository extends JpaRepository<User, Long> {
     @Modifying
     @Query(value = "UPDATE users SET task_content = :content WHERE username = :username", nativeQuery = true)
     int saveTasks(@Param("username") String username, @Param("content") String content);
+
+    /** The colour this login chose. Empty = no such user; NULL column is handled by the caller. */
+    @Query("SELECT u.themeColor FROM User u WHERE u.username = :username")
+    Optional<String> findThemeColorByUsername(@Param("username") String username);
+
+    /** Returns rows changed (0 = no such user). Writes only this one column. */
+    @Transactional
+    @Modifying
+    @Query("UPDATE User u SET u.themeColor = :color WHERE u.username = :username")
+    int setThemeColor(@Param("username") String username, @Param("color") String color);
 }

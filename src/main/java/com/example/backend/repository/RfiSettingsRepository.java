@@ -1,8 +1,12 @@
 package com.example.backend.repository;
 
+import java.time.LocalDateTime;
 import java.util.Optional;
 
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import com.example.backend.entity.RfiSettings;
@@ -26,13 +30,32 @@ public interface RfiSettingsRepository extends JpaRepository<RfiSettings, Long> 
      */
     Optional<RfiSettings> findByUserId(Long userId);
     
+
+    /** The six columns every Gmail call needs - NOT the contact / project-address JSON of the same row. */
+    interface CredentialRow {
+        String getGmailEmail();
+        String getGmailClientId();
+        String getGmailClientSecret();
+        String getGmailRefreshToken();
+        Boolean getTokenValid();
+        LocalDateTime getTokenExpiryDate();
+    }
+
+    @Query("select s.gmailEmail as gmailEmail, s.gmailClientId as gmailClientId, "
+         + "s.gmailClientSecret as gmailClientSecret, s.gmailRefreshToken as gmailRefreshToken, "
+         + "s.tokenValid as tokenValid, s.tokenExpiryDate as tokenExpiryDate "
+         + "from RfiSettings s where s.user.id = :userId")
+    Optional<CredentialRow> findCredentialRowByUserId(@Param("userId") Long userId);
+
     /**
-     * Check if settings exist for a user
+     * Per-project addresses (JSON text) of one user. ONE column only, so the OAuth secret / token
+     * columns of the settings row are never loaded just to read addresses.
      */
-    boolean existsByUserId(Long userId);
-    
-    /**
-     * Delete settings by user ID
-     */
-    void deleteByUserId(Long userId);
+    @Query("select s.projectContactsJson from RfiSettings s where s.user.id = :userId")
+    Optional<String> findProjectContactsJsonByUserId(@Param("userId") Long userId);
+
+    /** Writes only that one column. Returns 0 when the user has no settings row yet. */
+    @Modifying
+    @Query("update RfiSettings s set s.projectContactsJson = :json where s.user.id = :userId")
+    int updateProjectContactsJson(@Param("userId") Long userId, @Param("json") String json);
 }

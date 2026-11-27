@@ -28,7 +28,8 @@ import jakarta.persistence.PersistenceContext;
 
 /**
  * Deletes messages, group messages and notifications older than a configured retention
- * window, plus the chat attachments (files) that nothing refers to any more.
+ * window, plus the chat attachments (files) that nothing refers to any more - including
+ * files that were uploaded but never sent in any message (see app.retention.orphan-upload-hours).
  *
  * MODE (property app.retention.mode, env RETENTION_MODE):
  *   off      never delete anything
@@ -72,6 +73,14 @@ public class DataRetentionCleaner {
 
     @Value("${app.retention.delete-orphan-attachments:true}")
     private boolean deleteOrphanAttachments;
+
+    /**
+     * Files that were uploaded but never attached to anything (the user picked a file, then closed
+     * the chat, the send failed, ...) are deleted after this many hours. 0 = never.
+     * Env: APP_RETENTION_ORPHAN_UPLOAD_HOURS. 24 hours leaves plenty of time to finish a message.
+     */
+    @Value("${app.retention.orphan-upload-hours:24}")
+    private int orphanUploadHours;
 
     @Value("${app.retention.batch-size:500}")
     private int batchSize;
@@ -163,9 +172,11 @@ public class DataRetentionCleaner {
         int msgs = purge(MESSAGES, messageCutoff, deadline, guards, attachmentsDeleted);
         int groupMsgs = purge(GROUP_MESSAGES, groupCutoff, deadline, guards, attachmentsDeleted);
         int notifs = purge(NOTIFICATIONS, notificationCutoff, deadline, guards, attachmentsDeleted);
+        int unsent = purgeUnsentUploads(deadline, guards, attachmentsDeleted);
 
         lastSummary = "deleted " + msgs + " messages, " + groupMsgs + " group messages, " + notifs
-                + " notifications, " + attachmentsDeleted.get() + " attachment files";
+                + " notifications, " + attachmentsDeleted.get() + " attachment files (" + unsent
+                + " of them were uploads never sent)";
         log.info("Data retention finished in {}s: {}", (System.currentTimeMillis() - started) / 1000, lastSummary);
     }
 
@@ -185,7 +196,7 @@ public class DataRetentionCleaner {
                         "select count(a), coalesce(sum(a.fileSize), 0) from Attachment a where a.id in "
                       + "(select x.id from Notification n join n.attachments x where n.createdAt < :c)", notificationCutoff);
                 return "Would delete " + msgs + " messages, " + groupMsgs + " group messages, " + notifs
-                        + " notifications. " + files;
+                        + " notifications. " + files + " " + unsentUploadsReport();
             });
         } catch (Exception e) {
             return "Could not count rows: " + e;
@@ -284,6 +295,89 @@ public class DataRetentionCleaner {
                 log.warn("Data retention: left some attachment files in place because of: {}", e.toString());
             }
         }
+    }
+
+    // ───────────────────────── uploads that were never sent ─────────────────────────
+
+    /** SQL fragment: "and not exists (...)" for every table that points at attachments. */
+    private static String notReferencedClause(List<String[]> guards) {
+        StringBuilder sb = new StringBuilder();
+        for (String[] g : guards) {
+            sb.append(" and not exists (select 1 from ").append(g[0])
+                    .append(" x where x.").append(g[1]).append(" = a.id)");
+        }
+        return sb.toString();
+    }
+
+    private static final String UNSENT_WHERE =
+            " from attachments a where a.file_path like :prefix and a.uploaded_at < :cutoff";
+
+    /** Dry-run text: how many never-sent uploads exist and how big they are. */
+    private String unsentUploadsReport() {
+        if (orphanUploadHours <= 0) {
+            return "";
+        }
+        try {
+            List<String[]> guards = discoverAttachmentReferences();
+            if (guards == null) {
+                return "";
+            }
+            return tx.execute(s -> {
+                Object[] row = (Object[]) em.createNativeQuery(
+                                "select count(*), coalesce(sum(a.file_size), 0)" + UNSENT_WHERE + notReferencedClause(guards))
+                        .setParameter("prefix", "db:%")
+                        .setParameter("cutoff", LocalDateTime.now().minusHours(orphanUploadHours))
+                        .getSingleResult();
+                return "Uploads never sent in a message (older than " + orphanUploadHours + "h): "
+                        + ((Number) row[0]).longValue() + " files, about "
+                        + (((Number) row[1]).longValue() / (1024 * 1024)) + " MB.";
+            });
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /**
+     * Deletes files that sit in the database but that no message, notification, RFI or email
+     * points at, once they are older than orphanUploadHours. The database is asked which tables
+     * point at attachments (same guard list as above), so a file that is in use is never removed.
+     * Gmail-backed files are skipped (they have no stored bytes).
+     */
+    private int purgeUnsentUploads(long deadline, List<String[]> guards, AtomicInteger attachmentsDeleted) {
+        if (guards == null || orphanUploadHours <= 0) {
+            return 0;
+        }
+        int total = 0;
+        try {
+            String sql = "select a.id" + UNSENT_WHERE + notReferencedClause(guards) + " order by a.id limit :lim";
+            while (System.currentTimeMillis() <= deadline) {
+                LocalDateTime cutoff = LocalDateTime.now().minusHours(orphanUploadHours);
+                List<Long> ids = tx.execute(s -> {
+                    List<Long> out = new ArrayList<>();
+                    for (Object row : em.createNativeQuery(sql)
+                            .setParameter("prefix", "db:%")
+                            .setParameter("cutoff", cutoff)
+                            .setParameter("lim", batchSize)
+                            .getResultList()) {
+                        out.add(((Number) row).longValue());
+                    }
+                    return out;
+                });
+                if (ids == null || ids.isEmpty()) {
+                    break;
+                }
+                int before = attachmentsDeleted.get();
+                deleteOrphanAttachments(new HashSet<>(ids), guards, attachmentsDeleted);
+                int removed = attachmentsDeleted.get() - before;
+                total += removed;
+                if (removed == 0 || ids.size() < batchSize) {
+                    break; // nothing more to remove (or a delete failed: try again at the next run)
+                }
+            }
+        } catch (Exception e) {
+            log.error("Data retention: stopped removing never-sent uploads: {}", e.toString());
+        }
+        return total;
     }
 
     /**

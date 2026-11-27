@@ -46,6 +46,12 @@ public interface EmployeeProfileRepository extends JpaRepository<EmployeeProfile
 
     boolean existsByUsername(String username);
 
+    /**
+     * SECURITY: true when ANOTHER employee's profile already uses this email (case-insensitive).
+     * Used by ProfileController so one email can never belong to two people.
+     */
+    boolean existsByEmailIgnoreCaseAndUsernameNot(String email, String username);
+
     @Modifying
     @Transactional
     @Query("delete from EmployeeProfile e where e.username = :username")

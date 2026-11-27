@@ -1,4 +1,5 @@
 package com.example.backend;
+import java.util.TimeZone;
 import java.util.concurrent.Executor;
 
 import org.springframework.boot.SpringApplication;
@@ -16,6 +17,9 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 @EnableSpringDataWebSupport(pageSerializationMode = EnableSpringDataWebSupport.PageSerializationMode.VIA_DTO)
 public class BackendApplication {
     public static void main(String[] args) {
+        // All stored times are UTC, whatever machine the server runs on. The RFI screens send them with a
+        // "Z" so every browser shows them in its own timezone (an India viewer sees India time, a US viewer US time).
+        TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
         SpringApplication.run(BackendApplication.class, args);
     }
     @Bean

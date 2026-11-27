@@ -8,6 +8,7 @@ import com.example.backend.service.GmailAttachmentService;
 import com.example.backend.service.GmailEmailService;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -40,6 +41,18 @@ public class AttachmentController {
             "text/plain",
             "video/mp4", "video/webm",
             "audio/mpeg", "audio/mp4", "audio/ogg", "audio/wav", "audio/webm");
+
+    /**
+     * Biggest chat file the database will accept (bytes). Chat files live in the Railway database,
+     * so every MB here is a MB on your bill. Default 5 MB. Change on Render with the environment
+     * variable APP_CHAT_MAX_FILE_BYTES (e.g. 10485760 = 10 MB) - no code change needed.
+     */
+    @Value("${app.chat.max-file-bytes:5242880}")
+    private long chatMaxFileBytes;
+
+    /** Most files in one upload request. Env: APP_CHAT_MAX_FILES_PER_UPLOAD. */
+    @Value("${app.chat.max-files-per-upload:5}")
+    private int chatMaxFilesPerUpload;
 
     @Autowired
     private FileStorageService fileStorageService;
@@ -110,6 +123,25 @@ public class AttachmentController {
 
     @PostMapping("/upload")
     public ResponseEntity<List<Attachment>> uploadFiles(@RequestParam("files") List<MultipartFile> files) {
+        if (files == null || files.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "No file selected");
+        }
+        if (files.size() > chatMaxFilesPerUpload) {
+            throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE,
+                    "You can send at most " + chatMaxFilesPerUpload + " files at a time");
+        }
+        // Check every file BEFORE saving any, so a rejected upload leaves nothing behind in the database.
+        for (MultipartFile f : files) {
+            if (f.isEmpty()) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "\"" + f.getOriginalFilename() + "\" is empty");
+            }
+            if (f.getSize() > chatMaxFileBytes) {
+                throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE,
+                        "\"" + f.getOriginalFilename() + "\" is too large. Files can be up to "
+                                + (chatMaxFileBytes / (1024 * 1024)) + " MB");
+            }
+        }
         try {
             List<Attachment> attachments = fileStorageService.storeFiles(files, currentUsername());
             return ResponseEntity.ok(attachments);

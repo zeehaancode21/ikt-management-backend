@@ -66,21 +66,17 @@ public class WebConfig implements WebMvcConfigurer {
                         "/api/change-orders/**");
 
         // 2) Per-RFI gate: of the people who got in, only To/CC/sender may change a given RFI.
+        // Deny-by-default: EVERY non-GET route of the form /rfis/{id}/... is guarded, so a new RFI
+        // action added later can never be left open by forgetting to list it here.
+        // Today this covers exactly what the old list covered (status, priority, reply, resubmit,
+        // reopen, internal/*, sync, inbox-emails/attach). /draft and /dispatch stay excluded: they
+        // are Owner-only and RfiServiceImpl#requireDraftOwner enforces that, so the Owner is never
+        // blocked by the To/CC rule when sending the RFI to the client. (GET is never blocked by
+        // this interceptor, and /rfis/sync-all has no RFI id so it passes - the service filters it.)
         registry.addInterceptor(rfiAccessInterceptor)
-                .addPathPatterns(
-                        "/api/project-status/*/rfis/*/status",
-                        "/api/project-status/*/rfis/*/priority",
-                        "/api/project-status/*/rfis/*/reply",
-                        "/api/project-status/*/rfis/*/resubmit",
-                        "/api/project-status/*/rfis/*/reopen",
-                        // Internal workflow (Checker / Drafter / Owner); the service checks the exact role.
-                        "/api/project-status/*/rfis/*/internal/*",
+                .addPathPatterns("/api/project-status/*/rfis/*/**")
+                .excludePathPatterns(
                         "/api/project-status/*/rfis/*/draft",
-                        "/api/project-status/*/rfis/*/dispatch",
-                        // Sync talks to the Gmail mailbox of the RFI's sender, so only people on
-                        // the RFI (To / CC / sender) may trigger it. (/sync-all has no RFI id:
-                        // RfiGmailSyncService#syncAllForProject skips every RFI the caller
-                        // is not a participant of.)
-                        "/api/project-status/*/rfis/*/sync");
+                        "/api/project-status/*/rfis/*/dispatch");
     }
 }
