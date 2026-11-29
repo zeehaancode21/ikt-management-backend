@@ -1,6 +1,6 @@
 package com.example.backend.entity;
 
-import java.time.LocalDate; 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 
 import org.hibernate.annotations.CreationTimestamp;
@@ -38,12 +38,12 @@ public class LeaveRequest {
 
     private LocalDate fromDate;
     private LocalDate toDate;
-    @Column(length = 500)
+    @Column(length = 1000)
     private String rejectionReason;
 
     // Owner's note when a CHANGE (reapproval) request was rejected.
     // The request itself stays APPROVED.
-    @Column(length = 500)
+    @Column(length = 1000)
     private String changeRejectionReason;
     @Enumerated(EnumType.STRING)
     private DateType dateType;
@@ -57,6 +57,8 @@ public class LeaveRequest {
     private Double hours;
 
     private String employeeName;
+
+    @Column(length = 1000)
     private String reason;
 
     @Enumerated(EnumType.STRING)
@@ -95,6 +97,7 @@ public class LeaveRequest {
     @Enumerated(EnumType.STRING)
     private LeaveType pendingLeaveType;
 
+    @Column(length = 1000)
     private String pendingReason;
 
     private Double pendingDays;
