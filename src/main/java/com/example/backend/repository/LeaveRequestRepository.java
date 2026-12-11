@@ -108,6 +108,37 @@ public interface LeaveRequestRepository
             @Param("statuses") List<Status> statuses
     );
 
+    // ── Work-report leave guard ─────────────────────────────────────────
+    // Counts the leaves this employee APPLIED for (any status — pending,
+    // approved, rejected, reapproval-pending) that cover the given date.
+    // System-generated "surplus permission" records are excluded because the
+    // employee did not apply for those. Used by WorkReportController to
+    // refuse a work report on a leave day.
+    @Query("SELECT COUNT(l) FROM LeaveRequest l " +
+           "WHERE l.employeeName = :employeeName " +
+           "AND (l.surplusPermission IS NULL OR l.surplusPermission = false) " +
+           "AND l.fromDate <= :date " +
+           "AND (l.toDate >= :date OR (l.toDate IS NULL AND l.fromDate = :date))")
+    long countAppliedLeavesCoveringDate(
+            @Param("employeeName") String employeeName,
+            @Param("date") LocalDate date);
+
+    // All leaves this employee applied for (any status) that start on or
+    // before `until`. Powers GET /reports/my/leave-days so the Work Report
+    // page can show leave days in the employee's list.
+    @Query("SELECT l.employeeName AS employeeName, l.leaveType AS leaveType, " +
+           "l.dateType AS dateType, l.halfSession AS halfSession, l.hours AS hours, " +
+           "l.days AS days, l.fromDate AS fromDate, l.toDate AS toDate, " +
+           "l.status AS status, l.surplusPermission AS surplusPermission " +
+           "FROM LeaveRequest l " +
+           "WHERE l.employeeName = :employeeName " +
+           "AND (l.surplusPermission IS NULL OR l.surplusPermission = false) " +
+           "AND l.fromDate <= :until " +
+           "ORDER BY l.fromDate DESC")
+    List<LeaveTodayRow> findAppliedLeavesUntil(
+            @Param("employeeName") String employeeName,
+            @Param("until") LocalDate until);
+
     @Modifying
     @Transactional
     void deleteByEmployeeName(String employeeName);

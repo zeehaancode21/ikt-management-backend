@@ -2,6 +2,8 @@ package com.example.backend.controller;
 
 import com.example.backend.dto.WorkHoursSummaryDto;
 import com.example.backend.entity.WorkReport;
+import com.example.backend.dto.LeaveTodayRow;
+import com.example.backend.repository.LeaveRequestRepository;
 import com.example.backend.repository.UserRepository;
 import com.example.backend.repository.WorkReportRepository;
 import org.springframework.format.annotation.DateTimeFormat;
@@ -13,6 +15,9 @@ import org.springframework.http.HttpStatus;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.Objects;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -24,10 +29,30 @@ public class WorkReportController {
 
     private final WorkReportRepository repo;
     private final UserRepository userRepo;
+    private final LeaveRequestRepository leaveRepo;
 
-    public WorkReportController(WorkReportRepository repo, UserRepository userRepo) {
+    private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Kolkata");
+
+    public WorkReportController(WorkReportRepository repo,
+                                UserRepository userRepo,
+                                LeaveRequestRepository leaveRepo) {
         this.repo = repo;
         this.userRepo = userRepo;
+        this.leaveRepo = leaveRepo;
+    }
+
+    /**
+     * True if the employee has applied for leave covering this date. Any
+     * status counts (pending / approved / rejected / reapproval-pending).
+     */
+    private boolean isOnLeave(String username, LocalDate date) {
+        return date != null && leaveRepo.countAppliedLeavesCoveringDate(username, date) > 0;
+    }
+
+    private ResponseEntity<String> leaveConflict(LocalDate date) {
+        return ResponseEntity.status(HttpStatus.CONFLICT)
+                .body("You have applied for leave on " + date
+                        + ", so a work report cannot be added for that day.");
     }
 
     private String currentUsername() {
@@ -49,10 +74,18 @@ public class WorkReportController {
 
     /** Employee: submit one or more rows for a single date */
     @PostMapping("/submit")
-    public ResponseEntity<List<WorkReport>> submit(
+    public ResponseEntity<?> submit(
             @RequestBody List<WorkReport> reports) {
 
         String username = currentUsername();
+
+        // No work report on a day the employee applied for leave.
+        for (LocalDate d : reports.stream().map(WorkReport::getDate)
+                .filter(Objects::nonNull).distinct().toList()) {
+            if (isOnLeave(username, d)) {
+                return leaveConflict(d);
+            }
+        }
         reports.forEach(r -> r.setEmployeeName(username));
         return ResponseEntity.ok(repo.saveAll(reports));
     }
@@ -62,12 +95,17 @@ public class WorkReportController {
      * Replaces all reports for the given date with the new payload.
      */
     @PutMapping("/update/{date}")
-    public ResponseEntity<List<WorkReport>> update(
+    public ResponseEntity<?> update(
             @PathVariable @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date,
             @RequestBody List<WorkReport> reports) {
 
         String username = currentUsername();
-        
+
+        // No work report on a day the employee applied for leave.
+        if (isOnLeave(username, date)) {
+            return leaveConflict(date);
+        }
+
         // Delete existing reports for this user on this date
         List<WorkReport> existingReports = repo.findByEmployeeNameAndDateOrderByIdAsc(username, date);
         if (!existingReports.isEmpty()) {
@@ -101,6 +139,34 @@ public class WorkReportController {
 
         return ResponseEntity.ok(
                 repo.findByEmployeeNameAndDateOrderByIdAsc(currentUsername(), date));
+    }
+
+    /**
+     * Employee: every leave they applied for (any status) up to today, so the
+     * Work Report page can mark those days as "On leave". Reason is not exposed.
+     * GET /reports/my/leave-days
+     */
+    @GetMapping("/my/leave-days")
+    public ResponseEntity<List<Map<String, Object>>> getMyLeaveDays() {
+        List<LeaveTodayRow> rows = leaveRepo.findAppliedLeavesUntil(
+                currentUsername(), LocalDate.now(BUSINESS_ZONE).plusDays(1));
+
+        List<Map<String, Object>> body = new ArrayList<>();
+        for (LeaveTodayRow r : rows) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("fromDate", r.getFromDate());
+            m.put("toDate", r.getToDate() != null ? r.getToDate() : r.getFromDate());
+            m.put("leaveType", r.getLeaveType() != null ? r.getLeaveType().name() : null);
+            m.put("dateType", r.getDateType() != null ? r.getDateType().name() : null);
+            m.put("halfSession", r.getHalfSession());
+            m.put("hours", r.getHours());
+            m.put("days", r.getDays());
+            m.put("status", r.getStatus() != null ? r.getStatus().name() : null);
+            body.add(m);
+        }
+        return ResponseEntity.ok()
+                .header("Cache-Control", "no-store, no-cache, must-revalidate")
+                .body(body);
     }
 
     // ─────────────────────────────────────────────────────────
