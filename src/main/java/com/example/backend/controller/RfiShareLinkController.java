@@ -15,8 +15,10 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
+import com.example.backend.dto.RfiProjectLinkCreateRequest;
 import com.example.backend.dto.RfiShareLinkCreateRequest;
 import com.example.backend.dto.RfiShareLinkDto;
+import com.example.backend.dto.ShareLinkDto;
 import com.example.backend.entity.ApiResponse;
 import com.example.backend.service.RfiShareLinkService;
 
@@ -24,6 +26,9 @@ import com.example.backend.service.RfiShareLinkService;
  * Management API for RFI share links. Requires a logged-in OWNER (nobody else can
  * create, list or revoke links) and, via WebConfig, access to the RFI module.
  * The PUBLIC, token-only endpoint lives in {@link PublicRfiShareController}.
+ *
+ * Besides the RFI-only links (kinds 1 and 2: /share/rfi/TOKEN and /client=rfi/TOKEN) this controller also
+ * reaches the "Project + RFIs" link (kind 3: /client=TOKEN) under /project-links - see RfiShareLinkService.
  *
  * The role check is done manually (instead of @PreAuthorize) so a non-owner gets
  * a proper 403: GlobalExceptionHandler would otherwise turn Spring's
@@ -72,6 +77,43 @@ public class RfiShareLinkController {
             Authentication authentication) {
         requireOwner(authentication);
         service.revoke(id);
+        return ResponseEntity.ok(ApiResponse.deleteSuccess(id));
+    }
+
+    // ─── "Project + RFIs" link (opens the Project Overview AND the RFIs: /client=TOKEN) ───
+
+    /**
+     * List the active "Project + RFIs" links of a project.
+     *   GET /api/rfi-share-links/project-links?projectId=42
+     *   GET /api/rfi-share-links/project-links?projectName=Some%20Project     (single-RFI dialog)
+     */
+    @GetMapping("/project-links")
+    public ResponseEntity<ApiResponse<List<ShareLinkDto>>> listProjectLinks(
+            @RequestParam(value = "projectId", required = false) Long projectId,
+            @RequestParam(value = "projectName", required = false) String projectName,
+            Authentication authentication) {
+        requireOwner(authentication);
+        return ResponseEntity.ok(ApiResponse.success(service.listProjectLinks(projectId, projectName)));
+    }
+
+    /** Create a "Project + RFIs" link (same kind of link the Projects page makes). */
+    @PostMapping("/project-links")
+    public ResponseEntity<ApiResponse<ShareLinkDto>> createProjectLink(
+            @RequestBody RfiProjectLinkCreateRequest request,
+            Authentication authentication) {
+        requireOwner(authentication);
+        ShareLinkDto created = service.createProjectLink(request, authentication.getName());
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(ApiResponse.success("Share link created", created));
+    }
+
+    /** Revoke a "Project + RFIs" link. Stops the Project Overview and the RFIs at the same moment. */
+    @DeleteMapping("/project-links/{id}")
+    public ResponseEntity<ApiResponse<Void>> revokeProjectLink(
+            @PathVariable("id") Long id,
+            Authentication authentication) {
+        requireOwner(authentication);
+        service.revokeProjectLink(id);
         return ResponseEntity.ok(ApiResponse.deleteSuccess(id));
     }
 

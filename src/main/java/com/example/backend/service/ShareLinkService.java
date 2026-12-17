@@ -44,13 +44,16 @@ public class ShareLinkService {
     private final ShareLinkRepository shareLinkRepository;
     private final ProjectStatusRepository projectStatusRepository;
     private final PublicShareService publicShareService;
+    private final PublicRfiShareService publicRfiShareService;
 
     public ShareLinkService(ShareLinkRepository shareLinkRepository,
                             ProjectStatusRepository projectStatusRepository,
-                            PublicShareService publicShareService) {
+                            PublicShareService publicShareService,
+                            PublicRfiShareService publicRfiShareService) {
         this.shareLinkRepository = shareLinkRepository;
         this.projectStatusRepository = projectStatusRepository;
         this.publicShareService = publicShareService;
+        this.publicRfiShareService = publicRfiShareService;
     }
 
     // ═════════════════════════════════════════════════════════════════════
@@ -144,6 +147,8 @@ public class ShareLinkService {
         // Drop the cached public copy as soon as the revoke is committed, so
         // the link stops working immediately instead of after the cache expires.
         publicShareService.evictAfterCommit(link.getToken());
+        // The same token also opens the RFI view on the client portal: stop that at the same moment.
+        publicRfiShareService.evictProjectLinkAfterCommit(link.getToken());
     }
 
     // ═════════════════════════════════════════════════════════════════════

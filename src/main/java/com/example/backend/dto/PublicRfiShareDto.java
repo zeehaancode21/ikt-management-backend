@@ -5,7 +5,7 @@ import java.util.List;
 
 /**
  * The read-only snapshot returned by the PUBLIC endpoint
- * GET /public/share/rfi/{token}.
+ * GET /public/share/rfi/{token}  and  GET /public/share/{projectLinkToken}/rfis.
  *
  * SECURITY: an explicit whitelist, NOT the Rfi entity. The entity holds internal
  * data that must never reach a client: recipient / CC / sender emails, the email
@@ -19,6 +19,7 @@ import java.util.List;
  * is capped so one refresh can never get huge).
  */
 public record PublicRfiShareDto(
+        /** "PROJECT" / "RFI" (RFI links) or "PROJECT" / "CLIENT" (the RFI view of a project link). */
         String scope,
         String title,
         String client,
@@ -31,6 +32,8 @@ public record PublicRfiShareDto(
     public record Rfi(
             Long id,
             String rfiNumber,
+            /** The project the RFI belongs to (the client page needs it when one link covers several projects). */
+            String projectName,
             String subject,
             String discipline,
             String priority,

@@ -47,7 +47,19 @@ public class SecurityConfig {
         config.setExposedHeaders(List.of("Authorization", "Content-Disposition", "Content-Type", "Content-Length"));
         config.setMaxAge(3600L);
 
+        // Client links (/public/share/**) are read-only and protected only by their secret token. They carry
+        // no login and no cookies, so ANY website may read them. This lets the client portal run on any
+        // address (iktangience.com, a subdomain, Vercel, localhost) without touching CORS_ALLOWED_ORIGINS.
+        // This entry must stay FIRST: the first matching path wins, and everything else keeps the strict list above.
+        CorsConfiguration publicShare = new CorsConfiguration();
+        publicShare.setAllowedOriginPatterns(List.of("*"));
+        publicShare.setAllowedMethods(List.of("GET", "OPTIONS"));
+        publicShare.setAllowedHeaders(List.of("*"));
+        publicShare.setAllowCredentials(false);
+        publicShare.setMaxAge(3600L);
+
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
+        source.registerCorsConfiguration("/public/share/**", publicShare);
         source.registerCorsConfiguration("/**", config);
         return source;
     }

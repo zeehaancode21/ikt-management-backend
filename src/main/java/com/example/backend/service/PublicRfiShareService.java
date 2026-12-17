@@ -10,9 +10,11 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -33,16 +35,32 @@ import org.springframework.web.server.ResponseStatusException;
 
 import com.example.backend.dto.PublicRfiShareDto;
 import com.example.backend.entity.ProjectStatus;
+import com.example.backend.entity.RfiInternalStage;
+import com.example.backend.entity.RfiStatus;
 import com.example.backend.entity.RfiShareLink;
+import com.example.backend.entity.ShareLink;
+import com.example.backend.entity.ShareScope;
 import com.example.backend.entity.RfiTeamType;
 import com.example.backend.repository.ProjectStatusRepository;
 import com.example.backend.repository.RfiShareHistoryReadRepository;
 import com.example.backend.repository.RfiShareLinkRepository;
 import com.example.backend.repository.RfiShareReadRepository;
+import com.example.backend.repository.ShareLinkRepository;
 
 /**
- * Builds the read-only snapshot behind GET /public/share/rfi/{token}, with an
- * in-memory cache so the Railway database and the Render instance stay quiet.
+ * Builds the read-only snapshot behind GET /public/share/rfi/{token} AND behind
+ * GET /public/share/{token}/rfis, with an in-memory cache so the Railway database
+ * and the Render instance stay quiet.
+ *
+ * TWO KINDS OF TOKEN, ONE CACHE
+ *  - an RFI link token (rfi_share_links)  -> {@link #get(String)}
+ *  - a PROJECT link token (share_links), the one behind the client portal's
+ *    /client=TOKEN address -> {@link #getForProjectLink(String)}. The same token that shows the
+ *    project overview then also shows the RFIs of every project that link covers (CLIENT scope:
+ *    all the client's projects, limited to the link's year; PROJECT scope: that project).
+ *    Revoking or expiring the project link therefore stops the RFI view too, and RFIs of
+ *    those projects appear on their own as they are sent.
+ *    Project-link entries are cached under the key "P:" + token (a real token never has a colon).
  * (Same idea as {@link PublicShareService}, plus push-style invalidation.)
  *
  * COST MODEL - what actually touches the database
@@ -105,6 +123,9 @@ public class PublicRfiShareService {
     private static final int LOCK_STRIPES = 32;
 
     /** Real tokens are 32 URL-safe chars; reject junk without touching the DB. */
+    /** Cache-key prefix for a PROJECT share link's RFI view (see class comment). */
+    private static final String PROJECT_LINK_PREFIX = "P:";
+
     private static final Pattern TOKEN_FORMAT = Pattern.compile("[A-Za-z0-9_-]{16,64}");
 
     private static final long MISS_NANOS = TimeUnit.SECONDS.toNanos(MISS_SECONDS);
@@ -118,23 +139,24 @@ public class PublicRfiShareService {
     }
 
     // ── Cache internals ───────────────────────────────────────────────────
-    private record LinkInfo(Long id, Instant expiresAt) {
+    /** `projectLink` = true when `id` is a share_links id (project link), false for an rfi_share_links id. */
+    private record LinkInfo(Long id, Instant expiresAt, boolean projectLink) {
     }
 
     private static final class Entry {
         final LinkInfo link;
         final Snapshot snapshot;
-        /** Lower-cased project name this snapshot belongs to (for invalidation). */
-        final String projectKey;
+        /** Lower-cased names of every project this snapshot shows RFIs of (for invalidation). */
+        final Set<String> projectKeys;
         final long loadedNanos;
         volatile long freshUntil;
         volatile Instant lastTouch;
 
-        Entry(LinkInfo link, Snapshot snapshot, String projectKey, long loadedNanos,
+        Entry(LinkInfo link, Snapshot snapshot, Set<String> projectKeys, long loadedNanos,
               long freshNanos, Instant lastTouch) {
             this.link = link;
             this.snapshot = snapshot;
-            this.projectKey = projectKey;
+            this.projectKeys = projectKeys;
             this.loadedNanos = loadedNanos;
             this.freshUntil = loadedNanos + freshNanos;
             this.lastTouch = lastTouch;
@@ -166,6 +188,7 @@ public class PublicRfiShareService {
     private final int coldLoadsPerMinute;
 
     private final RfiShareLinkRepository linkRepository;
+    private final ShareLinkRepository shareLinkRepository;
     private final ProjectStatusRepository projectStatusRepository;
     private final RfiShareReadRepository rfiReadRepository;
     private final RfiShareHistoryReadRepository historyReadRepository;
@@ -173,6 +196,7 @@ public class PublicRfiShareService {
 
     public PublicRfiShareService(
             RfiShareLinkRepository linkRepository,
+            ShareLinkRepository shareLinkRepository,
             ProjectStatusRepository projectStatusRepository,
             RfiShareReadRepository rfiReadRepository,
             RfiShareHistoryReadRepository historyReadRepository,
@@ -181,6 +205,7 @@ public class PublicRfiShareService {
             @Value("${app.rfishare.max-rfis:200}") int maxRfis,
             @Value("${app.rfishare.cold-loads-per-min:40}") int coldLoadsPerMinute) {
         this.linkRepository = linkRepository;
+        this.shareLinkRepository = shareLinkRepository;
         this.projectStatusRepository = projectStatusRepository;
         this.rfiReadRepository = rfiReadRepository;
         this.historyReadRepository = historyReadRepository;
@@ -199,37 +224,53 @@ public class PublicRfiShareService {
     // ═════════════════════════════════════════════════════════════════════
 
     /**
-     * Returns the current snapshot for a token.
+     * Returns the current snapshot for an RFI link token.
      * Throws ResponseStatusException 404 (unknown token / RFI or project gone),
      * 410 (revoked / expired) or 429 (too many first-time lookups right now).
      */
     public Snapshot get(String token) {
+        return fetch(token, token);
+    }
+
+    /**
+     * Returns the RFIs a PROJECT share link (the client portal's /client=TOKEN link) covers.
+     * Same errors as {@link #get(String)}; the "token" here is the project link's token.
+     */
+    public Snapshot getForProjectLink(String token) {
+        if (token == null || !TOKEN_FORMAT.matcher(token).matches()) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "This link is not valid.");
+        }
+        return fetch(PROJECT_LINK_PREFIX + token, token);
+    }
+
+    /** `key` is the cache key (the token itself, or "P:" + token); `token` is the raw token from the URL. */
+    private Snapshot fetch(String key, String token) {
         if (token == null || !TOKEN_FORMAT.matcher(token).matches()) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "This link is not valid.");
         }
 
         long now = System.nanoTime();
 
-        Miss miss = misses.get(token);
+        Miss miss = misses.get(key);
         if (miss != null) {
             if (miss.expiresNanos - now > 0) {
                 throw new ResponseStatusException(miss.status, miss.message);
             }
-            misses.remove(token, miss);
+            misses.remove(key, miss);
         }
 
-        Entry hit = entries.get(token);
+        Entry hit = entries.get(key);
         if (hit != null && hit.freshUntil - now > 0) {
-            return serve(token, hit);
+            return serve(key, hit);
         }
 
-        // Cache miss / stale: only ONE thread per token goes to the DB.
-        synchronized (lockFor(token)) {
-            Entry current = entries.get(token);
+        // Cache miss / stale: only ONE thread per key goes to the DB.
+        synchronized (lockFor(key)) {
+            Entry current = entries.get(key);
             if (current != null && current.freshUntil - System.nanoTime() > 0) {
-                return serve(token, current);
+                return serve(key, current);
             }
-            return serve(token, reload(token, current));
+            return serve(key, reload(key, current));
         }
     }
 
@@ -237,6 +278,17 @@ public class PublicRfiShareService {
     public void evict(String token) {
         if (token != null) {
             entries.remove(token);
+            entries.remove(PROJECT_LINK_PREFIX + token);
+        }
+    }
+
+    /**
+     * A PROJECT share link was revoked: forget its RFI view too, once the revoke has committed.
+     * (Called by ShareLinkService.revoke.)
+     */
+    public void evictProjectLinkAfterCommit(String token) {
+        if (token != null) {
+            runAfterCommit(() -> entries.remove(PROJECT_LINK_PREFIX + token));
         }
     }
 
@@ -263,7 +315,7 @@ public class PublicRfiShareService {
             }
             long expired = System.nanoTime() - 1;
             for (Entry e : entries.values()) {
-                if (key.equals(e.projectKey)) {
+                if (e.projectKeys.contains(key)) {
                     e.freshUntil = expired;
                 }
             }
@@ -319,7 +371,11 @@ public class PublicRfiShareService {
             e.lastTouch = now;
         }
         try {
-            linkRepository.touchLastViewed(e.link.id(), now);
+            if (e.link.projectLink()) {
+                shareLinkRepository.touchLastViewed(e.link.id(), now);
+            } else {
+                linkRepository.touchLastViewed(e.link.id(), now);
+            }
         } catch (RuntimeException ex) {
             // Never fail a client's page just because the "last viewed" note couldn't be saved.
             log.warn("Could not update last_viewed_at for RFI share link {}: {}", e.link.id(), ex.toString());
@@ -330,7 +386,7 @@ public class PublicRfiShareService {
     // Loading from the database
     // ═════════════════════════════════════════════════════════════════════
 
-    private Entry reload(String token, Entry previous) {
+    private Entry reload(String token, Entry previous) {   // `token` is the cache key here
         // A token we hold nothing for is the only way to cause "new" DB work from
         // outside, so it is the one thing we rate-limit (see class comment).
         if (previous == null && !allowColdLoad()) {
@@ -339,7 +395,9 @@ public class PublicRfiShareService {
         }
         try {
             Instant carriedTouch = previous == null ? null : previous.lastTouch;
-            Entry fresh = readTx.execute(status -> load(token, carriedTouch));
+            Entry fresh = readTx.execute(status -> token.startsWith(PROJECT_LINK_PREFIX)
+                    ? loadForProjectLink(token.substring(PROJECT_LINK_PREFIX.length()), carriedTouch)
+                    : load(token, carriedTouch));
             entries.put(token, fresh);
             trimIfNeeded();
             return fresh;
@@ -398,6 +456,8 @@ public class PublicRfiShareService {
             // One extra row tells us whether the list was cut off.
             rows = new ArrayList<>(rfiReadRepository.findByProject(
                     projectName, RfiTeamType.EXTERNAL, PageRequest.of(0, maxRfis + 1)));
+            // The query already excludes internal records; this keeps the rule in ONE place (isClientVisible).
+            rows.removeIf(r -> !isClientVisible(r));
             if (rows.size() > maxRfis) {
                 truncated = true;
                 rows = new ArrayList<>(rows.subList(0, maxRfis));
@@ -406,10 +466,9 @@ public class PublicRfiShareService {
             RfiShareReadRepository.RfiRow row = rfiReadRepository.findRowById(link.getRfiId())
                     .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
                             "This RFI is no longer available."));
-            // Re-checked on every load: if someone flips an RFI to INTERNAL later,
-            // the link stops showing it.
-            if (row.getTeamType() != RfiTeamType.EXTERNAL
-                    || row.getStatus() == com.example.backend.entity.RfiStatus.DRAFTING) {
+            // Re-checked on every load: if an RFI is (or goes back to) INTERNAL, is still a draft or is
+            // still inside the Checker / Owner workflow, the link stops showing it.
+            if (!isClientVisible(row)) {
                 throw new ResponseStatusException(HttpStatus.NOT_FOUND, "This RFI is no longer available.");
             }
             projectName = row.getProjectName();
@@ -417,14 +476,90 @@ public class PublicRfiShareService {
             rows = List.of(row);
         }
 
-        Map<Long, List<PublicRfiShareDto.Event>> historyByRfi = loadHistory(rows);
+        String title = projectScope ? projectName : (rows.isEmpty() ? projectName : rows.get(0).getRfiNumber());
+
+        return assemble(link.getId(), link.getExpiresAt(), false, link.getScope(), title, client, projectName,
+                Set.of(keyOf(projectName)), rows, truncated, carriedTouch);
+    }
+
+    /**
+     * The RFI view of a PROJECT share link (the client portal's /client=TOKEN link): every client-visible
+     * RFI of the project (PROJECT scope) or of all the client's projects in the link's year (CLIENT scope).
+     * Runs inside a short read-only transaction: 1 link query + 1 project query + 1 RFI query + 1 history query.
+     */
+    private Entry loadForProjectLink(String token, Instant carriedTouch) {
+        ShareLink link = shareLinkRepository.findByToken(token)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "This link is not valid."));
+
+        if (!link.isActive()) {
+            throw new ResponseStatusException(HttpStatus.GONE, "This link has been revoked.");
+        }
+        if (link.getExpiresAt() != null && Instant.now().isAfter(link.getExpiresAt())) {
+            throw new ResponseStatusException(HttpStatus.GONE, "This link has expired.");
+        }
+
+        boolean projectScope = link.getScope() == ShareScope.PROJECT;
+        List<ProjectStatus> projects;
+        if (projectScope) {
+            ProjectStatus p = projectStatusRepository.findById(link.getProjectId())
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
+                            "This project is no longer available."));
+            projects = List.of(p);
+        } else {
+            String client = link.getClient();
+            String year = link.getShareYear();
+            // The DB comparison may be case-insensitive; the project page matches the client exactly, so do the same.
+            projects = projectStatusRepository.findByClient(client).stream()
+                    .filter(p -> client != null && client.equals(p.getClient()))
+                    .filter(p -> year == null || year.equals(p.getYear()))
+                    .toList();
+        }
+
+        Set<String> names = new LinkedHashSet<>();
+        Set<String> keys = new LinkedHashSet<>();
+        for (ProjectStatus p : projects) {
+            String n = p.getProjectName();
+            if (n != null && !n.isBlank()) {
+                names.add(n);
+                keys.add(keyOf(n));
+            }
+        }
+
+        boolean truncated = false;
+        List<RfiShareReadRepository.RfiRow> rows = new ArrayList<>();
+        if (!names.isEmpty()) {
+            // One extra row tells us whether the list was cut off.
+            rows.addAll(rfiReadRepository.findByProjects(names, RfiTeamType.EXTERNAL, PageRequest.of(0, maxRfis + 1)));
+            rows.removeIf(r -> !isClientVisible(r));
+            if (rows.size() > maxRfis) {
+                truncated = true;
+                rows = new ArrayList<>(rows.subList(0, maxRfis));
+            }
+        }
+
+        String projectName = projectScope && !projects.isEmpty() ? projects.get(0).getProjectName() : null;
+        String title = projectScope ? projectName : link.getClient();
+
+        return assemble(link.getId(), link.getExpiresAt(), true, link.getScope().name(), title, link.getClient(),
+                projectName, keys, rows, truncated, carriedTouch);
+    }
+
+    /** Turns the RFI rows into the public (whitelisted) snapshot + cache entry. Shared by both kinds of link. */
+    private Entry assemble(Long linkId, Instant linkExpiresAt, boolean projectLink, String scope, String title, String client,
+                           String projectName, Set<String> projectKeys,
+                           List<RfiShareReadRepository.RfiRow> rows, boolean truncated, Instant carriedTouch) {
+        History loaded = loadHistory(rows);
+        Map<Long, List<PublicRfiShareDto.Event>> historyByRfi = loaded.events();
 
         Instant lastChange = null;
         List<PublicRfiShareDto.Rfi> out = new ArrayList<>(rows.size());
         for (RfiShareReadRepository.RfiRow r : rows) {
             // A client sees the RFI from the moment it was sent to them: the internal phase
             // (creation date, checker feedback, internal statuses) is never shown.
-            Instant created = toInstant(r.getTransitionedAt() != null ? r.getTransitionedAt() : r.getCreatedAt());
+            Instant created = loaded.clientStart().get(r.getId());
+            if (created == null) {
+                created = toInstant(r.getCreatedAt());
+            }
             Instant responded = toInstant(r.getResponseReceivedAt());
             List<PublicRfiShareDto.Event> history = historyByRfi.getOrDefault(r.getId(), List.of());
 
@@ -437,6 +572,7 @@ public class PublicRfiShareService {
             out.add(new PublicRfiShareDto.Rfi(
                     r.getId(),
                     r.getRfiNumber(),
+                    r.getProjectName(),
                     r.getSubject(),
                     r.getDiscipline() == null ? null : r.getDiscipline().name(),
                     r.getPriority() == null ? null : r.getPriority().name(),
@@ -447,10 +583,8 @@ public class PublicRfiShareService {
                     history));
         }
 
-        String title = projectScope ? projectName : (out.isEmpty() ? projectName : out.get(0).rfiNumber());
-
         PublicRfiShareDto dto = new PublicRfiShareDto(
-                link.getScope(),
+                scope,
                 title,
                 client,
                 projectName,
@@ -461,42 +595,78 @@ public class PublicRfiShareService {
 
         long now = System.nanoTime();
         return new Entry(
-                new LinkInfo(link.getId(), link.getExpiresAt()),
+                new LinkInfo(linkId, linkExpiresAt, projectLink),
                 new Snapshot(dto, etagOf(dto)),
-                keyOf(projectName),
+                projectKeys,
                 now,
                 freshNanos,
                 carriedTouch);
     }
 
-    /** One query for every listed RFI's status changes, grouped + trimmed in memory. */
-    private Map<Long, List<PublicRfiShareDto.Event>> loadHistory(List<RfiShareReadRepository.RfiRow> rows) {
+    /** What the client may see of the history, plus the moment each RFI "started" for the client. */
+    private record History(Map<Long, List<PublicRfiShareDto.Event>> events, Map<Long, Instant> clientStart) {
+    }
+
+    /**
+     * One query for every listed RFI's status changes, grouped + trimmed in memory.
+     *
+     * The client only ever sees what happened AFTER the RFI was sent to them:
+     *  - an iRFI converted in place: everything before transitionedAt is internal;
+     *  - an older generated draft: everything before the draft was dispatched (the row that leaves DRAFTING)
+     *    is internal;
+     *  - a plain external RFI: everything.
+     * On top of that, no internal-only status (DRAFTING / INTERNAL_APPROVED) is ever sent to the browser:
+     * such an event is dropped, and such an "old status" is blanked.
+     */
+    private History loadHistory(List<RfiShareReadRepository.RfiRow> rows) {
+        Map<Long, List<PublicRfiShareDto.Event>> grouped = new HashMap<>();
+        Map<Long, Instant> clientStart = new HashMap<>();
         if (rows.isEmpty()) {
-            return new HashMap<>();
+            return new History(grouped, clientStart);
         }
         List<Long> ids = rows.stream().map(RfiShareReadRepository.RfiRow::getId).toList();
-        // Converted iRFIs: rows older than the transition belong to the internal phase.
-        Map<Long, LocalDateTime> clientVisibleFrom = new HashMap<>();
-        for (RfiShareReadRepository.RfiRow r : rows) {
-            if (r.getTransitionedAt() != null) {
-                clientVisibleFrom.put(r.getId(), r.getTransitionedAt());
-            }
-        }
         List<RfiShareHistoryReadRepository.HistoryRow> history =
                 historyReadRepository.findForRfis(ids, PageRequest.of(0, MAX_HISTORY_ROWS));
 
-        // Rows arrive newest-first: keep the newest MAX_HISTORY_PER_RFI per RFI, then flip to oldest-first.
-        Map<Long, List<PublicRfiShareDto.Event>> grouped = new HashMap<>();
+        // 1) When did each RFI become visible to the client?
+        //    - converted iRFI: transitionedAt
+        //    - older generated draft: the (earliest) history row that LEAVES "Drafting" for a live status
+        Map<Long, LocalDateTime> visibleFrom = new HashMap<>();
+        for (RfiShareReadRepository.RfiRow r : rows) {
+            if (r.getTransitionedAt() != null) {
+                visibleFrom.put(r.getId(), r.getTransitionedAt());
+            }
+        }
+        Map<Long, LocalDateTime> dispatchedAt = new HashMap<>();
         for (RfiShareHistoryReadRepository.HistoryRow h : history) {
-            LocalDateTime from = clientVisibleFrom.get(h.getRfiId());
+            if (h.getOldStatus() == RfiStatus.DRAFTING
+                    && h.getNewStatus() != null
+                    && h.getNewStatus() != RfiStatus.DRAFTING
+                    && h.getNewStatus() != RfiStatus.CANCELLED
+                    && h.getChangedAt() != null) {
+                dispatchedAt.merge(h.getRfiId(), h.getChangedAt(),
+                        (x, y) -> x.isBefore(y) ? x : y);   // keep the earliest
+            }
+        }
+        dispatchedAt.forEach(visibleFrom::putIfAbsent);   // transitionedAt (if any) wins
+        for (RfiShareReadRepository.RfiRow r : rows) {
+            LocalDateTime from = visibleFrom.get(r.getId());
+            clientStart.put(r.getId(), toInstant(from != null ? from : r.getCreatedAt()));
+        }
+
+        // 2) Keep only client-visible rows. Rows arrive newest-first: keep the newest
+        //    MAX_HISTORY_PER_RFI per RFI, then flip to oldest-first.
+        for (RfiShareHistoryReadRepository.HistoryRow h : history) {
+            LocalDateTime from = visibleFrom.get(h.getRfiId());
             if (from != null && h.getChangedAt() != null && h.getChangedAt().isBefore(from)) {
                 continue;   // internal phase: never shown to the client
             }
-            // The first client-facing row must not reveal the internal-only statuses.
-            com.example.backend.entity.RfiStatus oldStatus = h.getOldStatus();
-            if (from != null && (oldStatus == com.example.backend.entity.RfiStatus.INTERNAL_APPROVED
-                    || oldStatus == com.example.backend.entity.RfiStatus.DRAFTING)) {
-                oldStatus = null;
+            if (isInternalOnlyStatus(h.getNewStatus())) {
+                continue;   // e.g. a "Drafting" event: the client never had that RFI yet
+            }
+            RfiStatus oldStatus = h.getOldStatus();
+            if (isInternalOnlyStatus(oldStatus)) {
+                oldStatus = null;   // the first client-facing row must not reveal where it came from
             }
             List<PublicRfiShareDto.Event> list = grouped.computeIfAbsent(h.getRfiId(), k -> new ArrayList<>());
             if (list.size() < MAX_HISTORY_PER_RFI) {
@@ -507,12 +677,38 @@ public class PublicRfiShareService {
             }
         }
         grouped.values().forEach(Collections::reverse);
-        return grouped;
+        return new History(grouped, clientStart);
     }
 
     // ═════════════════════════════════════════════════════════════════════
     // Small helpers
     // ═════════════════════════════════════════════════════════════════════
+
+    /** Statuses that only exist inside the team: the client must never see them. */
+    private static boolean isInternalOnlyStatus(RfiStatus status) {
+        return status == RfiStatus.DRAFTING || status == RfiStatus.INTERNAL_APPROVED;
+    }
+
+    /**
+     * THE rule for what a client may see (used by the project list, the single-RFI link and link creation).
+     * An RFI is client-visible only when ALL of these are true:
+     *  - it is an EXTERNAL RFI (never an internal "iRFI");
+     *  - it is not a draft / internal-approved record (nothing has been sent to the client yet);
+     *  - it is not still inside the Drafter -> Checker -> Owner workflow (stage empty, or DISPATCHED).
+     */
+    public static boolean isClientVisible(RfiShareReadRepository.RfiRow row) {
+        if (row == null) {
+            return false;
+        }
+        if (row.getTeamType() != RfiTeamType.EXTERNAL) {
+            return false;
+        }
+        if (isInternalOnlyStatus(row.getStatus())) {
+            return false;
+        }
+        RfiInternalStage stage = row.getInternalStage();
+        return stage == null || stage == RfiInternalStage.DISPATCHED;
+    }
 
     private Object lockFor(String token) {
         return locks[(token.hashCode() & 0x7fffffff) % LOCK_STRIPES];

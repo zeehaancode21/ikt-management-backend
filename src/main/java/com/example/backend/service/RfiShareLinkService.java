@@ -12,22 +12,40 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import com.example.backend.dto.RfiProjectLinkCreateRequest;
 import com.example.backend.dto.RfiShareLinkCreateRequest;
 import com.example.backend.dto.RfiShareLinkDto;
+import com.example.backend.dto.ShareLinkCreateRequest;
+import com.example.backend.dto.ShareLinkDto;
 import com.example.backend.entity.ProjectStatus;
 import com.example.backend.entity.RfiShareLink;
 import com.example.backend.entity.RfiTeamType;
+import com.example.backend.entity.ShareLink;
+import com.example.backend.entity.ShareScope;
 import com.example.backend.repository.ProjectStatusRepository;
 import com.example.backend.repository.RfiShareLinkRepository;
 import com.example.backend.repository.RfiShareReadRepository;
+import com.example.backend.repository.ShareLinkRepository;
 
 /**
  * Creates / lists / revokes read-only RFI share links (owner / lead side).
  * The PUBLIC snapshot a link resolves to is built (and cached) by
  * {@link PublicRfiShareService}.
  *
- * Only EXTERNAL RFIs (the ones exchanged with the client) can be shared.
- * INTERNAL RFIs are between employees and never appear on a client page.
+ * Only EXTERNAL RFIs that have actually been sent to the client can be shared.
+ * INTERNAL RFIs (iRFIs), drafts and anything still in the Checker / Owner workflow are
+ * between employees and never appear on a client page.
+ *
+ * THREE kinds of client link can be made from the RFI screen:
+ *   1) Official RFI link      /share/rfi/TOKEN       } both come from ONE row of rfi_share_links
+ *   2) Client portal RFI link /client=rfi/TOKEN      } (scope PROJECT = all RFIs of a project, RFI = one RFI)
+ *   3) Project + RFIs link    /client=TOKEN          - a normal PROJECT share link (share_links table), exactly
+ *                                                      the one the Projects page makes. The same token shows the
+ *                                                      Project Overview AND the RFIs (see PublicClientRfiShareController),
+ *                                                      and revoking it stops both. The third kind is managed by the
+ *                                                      "project link" methods at the bottom of the management section;
+ *                                                      they delegate to {@link ShareLinkService}, so there is only ONE
+ *                                                      implementation of project links.
  *
  * Errors are thrown as ResponseStatusException so GlobalExceptionHandler keeps
  * the real HTTP status (400 / 404) instead of turning it into a generic 400.
@@ -47,15 +65,21 @@ public class RfiShareLinkService {
     private final ProjectStatusRepository projectStatusRepository;
     private final RfiShareReadRepository rfiReadRepository;
     private final PublicRfiShareService publicService;
+    private final ShareLinkService shareLinkService;
+    private final ShareLinkRepository shareLinkRepository;
 
     public RfiShareLinkService(RfiShareLinkRepository linkRepository,
                                ProjectStatusRepository projectStatusRepository,
                                RfiShareReadRepository rfiReadRepository,
-                               PublicRfiShareService publicService) {
+                               PublicRfiShareService publicService,
+                               ShareLinkService shareLinkService,
+                               ShareLinkRepository shareLinkRepository) {
         this.linkRepository = linkRepository;
         this.projectStatusRepository = projectStatusRepository;
         this.rfiReadRepository = rfiReadRepository;
         this.publicService = publicService;
+        this.shareLinkService = shareLinkService;
+        this.shareLinkRepository = shareLinkRepository;
     }
 
     // ═════════════════════════════════════════════════════════════════════
@@ -89,6 +113,12 @@ public class RfiShareLinkService {
             if (rfi.getTeamType() != RfiTeamType.EXTERNAL) {
                 throw badRequest("Only EXTERNAL RFIs can be shared with a client. "
                         + "Internal RFIs stay inside the team.");
+            }
+            // Same rule the public page applies: drafts and RFIs still in the Checker / Owner workflow
+            // have not been sent to the client yet, so they cannot be shared.
+            if (!PublicRfiShareService.isClientVisible(rfi)) {
+                throw badRequest("This RFI has not been sent to the client yet, so it cannot be shared. "
+                        + "Share it after it has been sent.");
             }
             link.setRfiId(rfi.getId());
             link.setProjectName(rfi.getProjectName());
@@ -144,9 +174,62 @@ public class RfiShareLinkService {
         publicService.evictAfterCommit(link.getToken());
     }
 
+    // ─── "Project + RFIs" link (kind 3) ──────────────────────────────────
+    // A normal PROJECT share link from the Projects module. One token opens the Project Overview AND the
+    // RFIs of that project (/client=TOKEN). These methods only let the RFI screen reach it; all the real
+    // work (token, expiry, caching, revoking both views) stays in ShareLinkService.
+
+    /** Active "Project + RFIs" links of one project (project given by id, or by name for a single-RFI dialog). */
+    @Transactional(readOnly = true)
+    public List<ShareLinkDto> listProjectLinks(Long projectId, String projectName) {
+        ProjectStatus project = resolveProject(projectId, projectName);
+        return shareLinkService.list("PROJECT", null, project.getId());
+    }
+
+    /**
+     * Creates a "Project + RFIs" link. Team names and remarks stay HIDDEN (showDetails = false): this link is
+     * made from the RFI screen, so it never exposes more than the RFI-side links do. (Someone who wants the
+     * client to see them can make the link on the Projects page.)
+     */
+    public ShareLinkDto createProjectLink(RfiProjectLinkCreateRequest req, String createdBy) {
+        if (req == null) {
+            throw badRequest("Request body is required.");
+        }
+        ProjectStatus project = resolveProject(req.projectId(), req.projectName());
+        return shareLinkService.create(
+                new ShareLinkCreateRequest("PROJECT", null, null, project.getId(), req.expiresInDays(), false),
+                createdBy);
+    }
+
+    /**
+     * Revokes a "Project + RFIs" link. Stops BOTH views (project overview and RFIs) at once.
+     * Only PROJECT links are accepted here, so this route can never be used on a client-wide link.
+     * Note: the id is an id of the share_links table - NOT of rfi_share_links - which is why it has its own route.
+     */
+    public void revokeProjectLink(Long id) {
+        ShareLink link = shareLinkRepository.findById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Share link not found."));
+        if (link.getScope() != ShareScope.PROJECT) {
+            throw badRequest("That is not a project link.");
+        }
+        shareLinkService.revoke(id);
+    }
+
     // ═════════════════════════════════════════════════════════════════════
     // Helpers
     // ═════════════════════════════════════════════════════════════════════
+
+    private ProjectStatus resolveProject(Long projectId, String projectName) {
+        if (projectId != null) {
+            return projectStatusRepository.findById(projectId)
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Project not found."));
+        }
+        if (projectName != null && !projectName.isBlank()) {
+            return projectStatusRepository.findByProjectName(projectName.trim())
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Project not found."));
+        }
+        throw badRequest("projectId or projectName is required.");
+    }
 
     private String newUniqueToken() {
         for (int attempt = 0; attempt < 5; attempt++) {
