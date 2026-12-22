@@ -6,7 +6,7 @@ package com.example.backend.entity;
 public enum PermissionType {
     PERSONAL,
     MEDICAL,
-    // OFFICIAL,
+    OFFICIAL,
     EMERGENCY,
     OTHER
 }

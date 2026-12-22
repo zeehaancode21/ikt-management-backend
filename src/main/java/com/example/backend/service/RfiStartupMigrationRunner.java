@@ -21,6 +21,7 @@ import lombok.extern.slf4j.Slf4j;
  *     still are an ENUM. Hibernate (ddl-auto=update) creates them as ENUM and never adds new
  *     values to it, so saving OPEN / INTERNAL_APPROVED / DRAFTING would fail with
  *     "Data truncated for column 'status'". As VARCHAR, every future status just works.
+ *     The permission type columns get the same treatment, so new permission types save too.
  *
  * Failures are logged and never stop the application from starting.
  * Switch off with  rfi.migrations.on-startup=false
@@ -77,7 +78,7 @@ public class RfiStartupMigrationRunner implements ApplicationRunner {
         try {
             widenStatusColumns();
         } catch (Exception e) {
-            log.error("RFI status column migration failed - new statuses cannot be saved until it is applied: {}",
+            log.error("ENUM column migration failed - new statuses/permission types cannot be saved until it is applied: {}",
                     e.toString());
         }
     }
@@ -161,13 +162,17 @@ public class RfiStartupMigrationRunner implements ApplicationRunner {
         }
     }
 
-    /** rfis.status, rfi_status_history.old_status / new_status: ENUM -> VARCHAR(32), keeping NULL-ability. */
+    /**
+     * rfis.status, rfi_status_history.old_status / new_status and the two permission type columns:
+     * ENUM -> VARCHAR(32), keeping NULL-ability.
+     */
     private void widenStatusColumns() {
         var columns = jdbcTemplate.queryForList(
                 "SELECT TABLE_NAME AS t, COLUMN_NAME AS c, COLUMN_TYPE AS ty, IS_NULLABLE AS n "
                         + "FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND ("
                         + "(TABLE_NAME = 'rfis' AND COLUMN_NAME = 'status') OR "
-                        + "(TABLE_NAME = 'rfi_status_history' AND COLUMN_NAME IN ('old_status', 'new_status')))");
+                        + "(TABLE_NAME = 'rfi_status_history' AND COLUMN_NAME IN ('old_status', 'new_status')) OR "
+                        + "(TABLE_NAME = 'permission_request' AND COLUMN_NAME IN ('permission_type', 'pending_permission_type')))");
         for (var col : columns) {
             String type = String.valueOf(col.get("ty")).toLowerCase();
             if (!type.startsWith("enum")) {
@@ -179,7 +184,7 @@ public class RfiStartupMigrationRunner implements ApplicationRunner {
             // Names come from the query above (fixed literals), never from user input.
             jdbcTemplate.execute("ALTER TABLE `" + table + "` MODIFY COLUMN `" + column + "` VARCHAR(32)"
                     + (nullable ? " NULL" : " NOT NULL"));
-            log.info("Changed {}.{} from ENUM to VARCHAR(32) so the internal-workflow statuses can be saved",
+            log.info("Changed {}.{} from ENUM to VARCHAR(32) so new values can be saved",
                     table, column);
         }
     }
