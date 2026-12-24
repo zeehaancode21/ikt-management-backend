@@ -5,6 +5,10 @@ import java.time.LocalDateTime;
 
 import org.hibernate.annotations.CreationTimestamp;
 
+import com.example.backend.config.UtcLocalDateTimeSerializer;
+import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -73,9 +77,18 @@ public class LeaveRequest {
 
     private int leaveTaken;
 
+    // When the request was submitted. Set by the server (stored in UTC) and
+    // sent with a trailing "Z" so each browser shows it in its own timezone.
     @CreationTimestamp
     @Column(updatable = false)
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    @JsonSerialize(using = UtcLocalDateTimeSerializer.class)
     private LocalDateTime createdDate;
+
+    // When the latest change (reapproval) request was submitted.
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    @JsonSerialize(using = UtcLocalDateTimeSerializer.class)
+    private LocalDateTime changeRequestedDate;
 
     // ── Reapproval (change-request) fields ──────────────────────────────
     // Populated only while status == REAPPROVAL_PENDING. They hold the

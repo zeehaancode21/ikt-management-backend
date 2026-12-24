@@ -2,6 +2,7 @@ package com.example.backend.controller;
 
 import lombok.extern.slf4j.Slf4j;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
@@ -621,6 +622,7 @@ public class LeaveController {
             leave.setPendingDays(newDays);
             leave.setChangeRejectionReason(null);
             leave.setStatus(Status.REAPPROVAL_PENDING);
+            leave.setChangeRequestedDate(LocalDateTime.now());
 
             LeaveRequest saved = repo.save(leave);
             notifyApproversOfNewLeaveRequest(saved);
@@ -737,6 +739,7 @@ public class LeaveController {
                 return ResponseEntity.status(HttpStatus.BAD_REQUEST).body("There is no pending change to cancel.");
             }
             clearPendingFields(leave);
+            leave.setChangeRequestedDate(null);
             leave.setStatus(Status.APPROVED);
             return ResponseEntity.ok(repo.save(leave));
         }).orElse(ResponseEntity.notFound().build());

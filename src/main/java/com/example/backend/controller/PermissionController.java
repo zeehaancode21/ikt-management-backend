@@ -2,6 +2,7 @@ package com.example.backend.controller;
 
 import lombok.extern.slf4j.Slf4j;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.YearMonth;
 import java.time.temporal.ChronoUnit;
@@ -402,6 +403,7 @@ public class PermissionController {
             p.setPendingReason(body.reason().trim());
             p.setChangeRejectionReason(null);
             p.setStatus(Status.REAPPROVAL_PENDING);
+            p.setChangeRequestedDate(LocalDateTime.now());
 
             PermissionRequest saved = repo.save(p);
             notifyApproversOfNewRequest(saved);
@@ -423,6 +425,7 @@ public class PermissionController {
                 return ResponseEntity.status(HttpStatus.BAD_REQUEST).body("There is no pending change to cancel.");
             }
             clearPendingFields(p);
+            p.setChangeRequestedDate(null);
             p.setStatus(Status.APPROVED);
             return ResponseEntity.ok(repo.save(p));
         }).orElse(ResponseEntity.notFound().build());
