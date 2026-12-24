@@ -11,7 +11,6 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -53,11 +52,6 @@ public class RfiReplyTemplateController {
     @PostMapping
     public ResponseEntity<RfiReplyTemplateDto> create(@RequestBody RfiReplyTemplateDto body) {
         return ResponseEntity.status(HttpStatus.CREATED).body(service.create(currentUsername(), body));
-    }
-
-    @PutMapping("/{id}")
-    public ResponseEntity<RfiReplyTemplateDto> update(@PathVariable Long id, @RequestBody RfiReplyTemplateDto body) {
-        return ResponseEntity.ok(service.update(currentUsername(), id, body));
     }
 
     @DeleteMapping("/{id}")

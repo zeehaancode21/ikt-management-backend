@@ -18,7 +18,6 @@ import com.example.backend.dto.ClientYearOption;
 import com.example.backend.dto.ProjectYearOption;
 import com.example.backend.entity.ApiResponse;
 import com.example.backend.entity.ProjectStatus;
-import com.example.backend.service.ProjectService;
 import com.example.backend.service.ProjectStatusService;
 
 @RestController
@@ -28,9 +27,6 @@ public class ProjectStatusController {
     @Autowired
     private ProjectStatusService projectStatusService;
 
-      @Autowired
-    private ProjectService projectService;
-    
     // GET all project status
     @GetMapping("/records")
     public ResponseEntity<ApiResponse<List<ProjectStatus>>> getAllProjectStatus() {
@@ -53,14 +49,6 @@ public class ProjectStatusController {
             .body(ApiResponse.success("Project status created successfully", createdProject));
     }
 
-    @PostMapping("/bulk")
-    public ResponseEntity<ApiResponse<List<ProjectStatus>>> createMultipleProjectStatus(
-            @RequestBody List<ProjectStatus> projectStatusList) {
-        List<ProjectStatus> createdProjects = projectStatusService.createMultipleProjectStatusBulk(projectStatusList);
-        return ResponseEntity.status(HttpStatus.CREATED)
-            .body(ApiResponse.success(createdProjects.size() + " project status created successfully", createdProjects));
-    }
-    
     // PUT update project status
     @PutMapping("/{projectStatusId}")
     public ResponseEntity<ApiResponse<ProjectStatus>> updateProjectStatus(
@@ -112,18 +100,4 @@ public class ProjectStatusController {
         return ResponseEntity.ok(ApiResponse.success(projects));
     }
 
-    // GET project status by year
-    @GetMapping("/year/{year}")
-    public ResponseEntity<ApiResponse<List<ProjectStatus>>> getProjectStatusByYear(@PathVariable String year) {
-        List<ProjectStatus> projects = projectStatusService.getProjectStatusByYear(year);
-        return ResponseEntity.ok(ApiResponse.success(projects));
-    }
-    
-    // GET project status by client and year
-    @GetMapping("/client/{client}/year/{year}")
-    public ResponseEntity<ApiResponse<List<ProjectStatus>>> getProjectStatusByClientAndYear(
-            @PathVariable String client, @PathVariable String year) {
-        List<ProjectStatus> projects = projectStatusService.getProjectStatusByClientAndYear(client, year);
-        return ResponseEntity.ok(ApiResponse.success(projects));
-    }
 }

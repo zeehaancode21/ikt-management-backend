@@ -42,22 +42,6 @@ public interface WorkReportRepository extends JpaRepository<WorkReport, Long> {
     void deleteByEmployeeName(String username);
 
     /**
-     * Renames a project across all work reports that reference it.
-     * Matches ignoring case and surrounding whitespace, since WorkReport.project
-     * is free-standing denormalized text that can drift slightly from
-     * Project.projectName (extra spaces, different casing at entry time) —
-     * a strict "=" match would silently skip those rows instead of renaming them.
-     */
-    @Modifying
-    @Transactional
-    @Query("UPDATE WorkReport w SET w.project = :newName " +
-           "WHERE TRIM(LOWER(w.project)) = TRIM(LOWER(:oldName))")
-    int renameProject(
-            @Param("oldName") String oldName,
-            @Param("newName") String newName
-    );
-
-    /**
      * Dashboard: total hours (SUM of the `time` column) grouped by work type,
      * optionally filtered by client and/or project. Pass null to skip a filter.
      *

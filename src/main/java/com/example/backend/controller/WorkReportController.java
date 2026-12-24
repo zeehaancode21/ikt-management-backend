@@ -130,18 +130,6 @@ public class WorkReportController {
     }
 
     /**
-     * Employee: fetch own reports for a single date.
-     * GET /reports/my/by-date?date=2024-06-15
-     */
-    @GetMapping("/my/by-date")
-    public ResponseEntity<List<WorkReport>> getMyByDate(
-            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date) {
-
-        return ResponseEntity.ok(
-                repo.findByEmployeeNameAndDateOrderByIdAsc(currentUsername(), date));
-    }
-
-    /**
      * Employee: every leave they applied for (any status) up to today, so the
      * Work Report page can mark those days as "On leave". Reason is not exposed.
      * GET /reports/my/leave-days

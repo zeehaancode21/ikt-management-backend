@@ -97,31 +97,11 @@ public class NotificationController {
         return ResponseEntity.ok().build();
     }
 
-    /** Get only UNREAD notifications for current user */
-    @GetMapping
-    @Transactional(readOnly = true)
-    public ResponseEntity<List<Notification>> getMyNotifications() {
-        return ResponseEntity.ok(repo.findUnreadForUser(currentUsername()));
-    }
-
-    /** Get all notifications (read + unread) for current user — used by Announcements */
-    @GetMapping("/all")
-    @Transactional(readOnly = true)
-    public ResponseEntity<List<Notification>> getAllMyNotifications() {
-        return ResponseEntity.ok(repo.findAllForUser(currentUsername()));
-    }
-
     @GetMapping("/announcements")
     @Transactional(readOnly = true)
     public ResponseEntity<List<Notification>> getAnnouncements() {
     return ResponseEntity.ok(repo.findAnnouncementsForUser(currentUsername()));
 }
-
-    /** Unread notification count */
-    @GetMapping("/unread-count")
-    public ResponseEntity<Map<String, Long>> getUnreadCount() {
-        return ResponseEntity.ok(Map.of("count", repo.countUnreadForUser(currentUsername())));
-    }
 
     /** Mark a single notification as read (removes it from the unread list) */
     @PutMapping("/{id}/read")

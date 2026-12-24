@@ -56,10 +56,6 @@ public class PendingSaveRetrier {
                 what, gmailMessageId);
     }
 
-    public int pendingCount() {
-        return queue.size();
-    }
-
     @Scheduled(fixedDelay = 30_000L, initialDelay = 30_000L)
     public void retryParked() {
         if (queue.isEmpty()) {

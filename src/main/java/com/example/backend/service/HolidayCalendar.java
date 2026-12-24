@@ -56,11 +56,6 @@ public final class HolidayCalendar {
         return w == DayOfWeek.SATURDAY || w == DayOfWeek.SUNDAY;
     }
 
-    /** Name of the government holiday on that date, or null if it isn't one. */
-    public static String holidayName(LocalDate d) {
-        return GOVT_HOLIDAYS.get(d);
-    }
-
     public static boolean isNonWorkingDay(LocalDate d) {
         return isWeekend(d) || GOVT_HOLIDAYS.containsKey(d);
     }

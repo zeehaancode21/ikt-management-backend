@@ -300,15 +300,6 @@ public class PermissionController {
         return ResponseEntity.ok(repo.findByEmployeeNameOrderByDateDesc(employeeName));
     }
 
-    // ── Owner: full history for one employee ─────────────────────────────
-    @GetMapping("/employee-details")
-    public ResponseEntity<?> getEmployeeDetails(@RequestParam String employeeName) {
-        if (!isOwnRecordOrManager(employeeName)) {
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).body("Access denied");
-        }
-        return ResponseEntity.ok(repo.findByEmployeeNameOrderByDateDesc(employeeName));
-    }
-
     // ── Owner: one employee's permission records + counts for one month ──
     // Powers a month picker in the Employee History tab: "how many
     // permission requests were approved / rejected / are pending for this

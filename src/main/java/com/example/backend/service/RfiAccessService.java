@@ -60,10 +60,6 @@ public class RfiAccessService {
     public static final Pattern VALID_EMAIL =
             Pattern.compile("^[A-Za-z0-9._%+'\\-]+@[A-Za-z0-9.\\-]+\\.[A-Za-z]{2,}$");
 
-    public static boolean isValidEmail(String email) {
-        return email != null && VALID_EMAIL.matcher(email).matches();
-    }
-
     /** Account role of an Owner (the same value RfiServiceImpl#resolveOwner checks). */
     private static final String OWNER_ROLE = "OWNER";
 
@@ -453,21 +449,6 @@ public class RfiAccessService {
         rfi.setReceivedByViewer(isRecipientNotSender(rfi, username, viewer.email));
         rfi.setInternalRole(internalRoleOf(rfi, username, viewer.hasOwnerRole));
         return rfi;
-    }
-
-    /**
-     * The user's part in the internal workflow on this RFI, or null.
-     *   older generated draft (sourceRfiId set)   -> OWNER is the person it is assigned to
-     *                                                (or any OWNER-role user while it waits for the Owner)
-     *   waiting for the Owner (DRAFT_OWNER)       -> OWNER: the assigned Owner or any OWNER-role user
-     *   already sent (DISPATCHED)                 -> OWNER: the Owner it is assigned to / who sent it
-     *   otherwise                                 -> CHECKER, DRAFTER (the creator)
-     */
-    public String internalRoleOf(Rfi rfi, String username) {
-        if (rfi == null || username == null || rfi.getInternalStage() == null) {
-            return null;
-        }
-        return internalRoleOf(rfi, username, viewerOf(username).hasOwnerRole);
     }
 
     private String internalRoleOf(Rfi rfi, String username, boolean hasOwnerRole) {

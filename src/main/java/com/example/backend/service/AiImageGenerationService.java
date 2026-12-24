@@ -62,12 +62,6 @@ public class AiImageGenerationService {
     @Value("${ai.image.edit-model:kontext}")
     private String imageGuidedModel;
 
-    @Value("${ai.image.width:1024}")
-    private int width;
-
-    @Value("${ai.image.height:1024}")
-    private int height;
-
     private static final int MAX_IMAGES_PER_REQUEST = 10;
 
     // Pollinations is a shared free/community service — we still avoid
@@ -88,18 +82,6 @@ public class AiImageGenerationService {
         this.restTemplate = restTemplate;
         this.referenceImageCacheService = referenceImageCacheService;
         this.objectMapper = new ObjectMapper();
-    }
-
-    /**
-     * Generates one or more images for the given prompt via Pollinations.ai.
-     * No API key is required. Only one call is processed at a time
-     * app-wide; a second concurrent call is rejected immediately instead
-     * of being sent out, to avoid piling up requests.
-     *
-     * Uses the configured default output size (ai.image.width/height).
-     */
-    public List<byte[]> generateImages(String prompt, List<String> referenceImages, int count) {
-        return generateImages(prompt, referenceImages, count, width, height);
     }
 
     /**

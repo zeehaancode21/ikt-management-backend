@@ -23,12 +23,6 @@ public interface LeaveRequestRepository
 
     List<LeaveRequest> findByStatusIn(List<Status> statuses);
 
-    @Query("SELECT l FROM LeaveRequest l WHERE l.employeeName = :employeeName AND l.status IN (:statuses)")
-    List<LeaveRequest> findByEmployeeNameAndStatuses(
-            @Param("employeeName") String employeeName,
-            @Param("statuses") List<Status> statuses
-    );
-
     List<LeaveRequest> findByEmployeeNameOrderByCreatedDateDesc(String employeeName);
 
     // Short Leave quotas (2 hrs/day, 4 hrs/month): the database sums the
@@ -107,6 +101,23 @@ public interface LeaveRequestRepository
             @Param("date") LocalDate date,
             @Param("statuses") List<Status> statuses
     );
+
+    // ── Team leave calendar ─────────────────────────────────────────────
+    // Leaves (not rejected) that overlap [start, end], including change
+    // requests whose PROPOSED dates fall in the range. System-generated
+    // "surplus permission" records are left out: they are dated at month end
+    // as an accounting entry, not a day the employee is actually away.
+    @Query("SELECT l FROM LeaveRequest l " +
+           "WHERE l.status <> com.example.backend.entity.Status.REJECTED " +
+           "AND (l.surplusPermission IS NULL OR l.surplusPermission = false) " +
+           "AND ((l.fromDate <= :end AND (l.toDate >= :start OR (l.toDate IS NULL AND l.fromDate >= :start))) " +
+           "  OR (l.status = com.example.backend.entity.Status.REAPPROVAL_PENDING " +
+           "      AND l.pendingFromDate <= :end " +
+           "      AND (l.pendingToDate >= :start OR (l.pendingToDate IS NULL AND l.pendingFromDate >= :start)))) " +
+           "ORDER BY l.employeeName, l.fromDate")
+    List<LeaveRequest> findForCalendar(
+            @Param("start") LocalDate start,
+            @Param("end") LocalDate end);
 
     // ── Work-report leave guard ─────────────────────────────────────────
     // Counts the leaves this employee APPLIED for (any status — pending,

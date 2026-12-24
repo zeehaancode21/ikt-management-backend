@@ -134,12 +134,6 @@ public class ScheduledPostService {
         return scheduledPostRepository.save(post);
     }
 
-    /** Full execution history for the recurring series this post belongs to. */
-    public List<ScheduledPost> seriesHistory(Long id, String username) {
-        ScheduledPost post = getOwned(id, username);
-        return scheduledPostRepository.findBySeriesIdOrderByScheduledForDesc(post.getSeriesId());
-    }
-
     public ScheduledPost cancel(Long id, String username) {
         ScheduledPost post = getOwned(id, username);
         if (post.getStatus() != ScheduledPostStatus.PENDING) {

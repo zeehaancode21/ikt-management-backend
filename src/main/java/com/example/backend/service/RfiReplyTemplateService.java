@@ -62,24 +62,6 @@ public class RfiReplyTemplateService {
     }
 
     @Transactional
-    public RfiReplyTemplateDto update(String username, Long id, RfiReplyTemplateDto request) {
-        if (request == null) {
-            throw bad("Nothing to save.");
-        }
-        RfiReplyTemplate row = repository.findByIdAndUsername(id, username)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Template not found."));
-        String title = cleanTitle(request.getTitle());
-        String body = cleanBody(request.getBody());
-        if (repository.existsByUsernameAndTitleIgnoreCaseAndIdNot(username, title, id)) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT,
-                    "You already have a template called \"" + title + "\".");
-        }
-        row.setTitle(title);
-        row.setBody(body);
-        return saveRow(row);
-    }
-
-    @Transactional
     public void delete(String username, Long id) {
         RfiReplyTemplate row = repository.findByIdAndUsername(id, username)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Template not found."));

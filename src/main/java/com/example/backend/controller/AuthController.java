@@ -135,6 +135,11 @@ public class AuthController {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid credentials");
         }
 
+        // Checked after the password, so only the account holder learns it is deactivated.
+        if (dbUser.isDeactivated()) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "This account has been deactivated");
+        }
+
         String token = jwtUtil.generateToken(dbUser.getUsername());
 
         String roleName = employeeProfileRepository.findRoleNameByUsername(dbUser.getUsername())

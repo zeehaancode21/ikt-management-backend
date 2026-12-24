@@ -67,14 +67,4 @@ public class EmailContactDto {
             .build();
     }
     
-    /**
-     * Convert to EmailContactData entity
-     */
-    public EmailContactData toEntity() {
-        return new EmailContactData(
-            this.email,
-            this.favorite,
-            this.lastUsedAt
-        );
-    }
 }

@@ -27,9 +27,6 @@ public interface MessageRepository extends JpaRepository<Message, Long> {
             + "ORDER BY m.sentAt ASC")
     List<Message> findConversation(@Param("user1") String user1, @Param("user2") String user2);
 
-    // All messages received by a user (for unread count)
-    List<Message> findByReceiverUsernameAndReadByReceiverFalse(String receiverUsername);
-
     // Paginated inbox query — left as lazy-loaded attachments (fetch-joining a
     // collection alongside Pageable would paginate in memory and corrupt the
     // page size/count). Relies on @BatchSize on Message.attachments, backed up

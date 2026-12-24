@@ -10,6 +10,7 @@ import org.springframework.messaging.simp.stomp.StompCommand;
 import org.springframework.messaging.simp.stomp.StompHeaderAccessor;
 import org.springframework.messaging.support.ChannelInterceptor;
 import org.springframework.messaging.support.MessageHeaderAccessor;
+import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.stereotype.Component;
 
 import com.example.backend.security.JwtUtil;
@@ -19,6 +20,9 @@ public class WebSocketAuthChannelInterceptor implements ChannelInterceptor {
 
     @Autowired
     private JwtUtil jwtUtil;
+
+    @Autowired
+    private UserDetailsService userDetailsService;
 
     @Override
     public Message<?> preSend(Message<?> message, MessageChannel channel) {
@@ -44,6 +48,9 @@ public class WebSocketAuthChannelInterceptor implements ChannelInterceptor {
                     throw new IllegalArgumentException("Invalid WebSocket token");
                 }
                 String username = jwtUtil.extractUsername(token);
+                if (!userDetailsService.loadUserByUsername(username).isEnabled()) {
+                    throw new IllegalArgumentException("Account deactivated");
+                }
                 Principal principal = () -> username;
                 accessor.setUser(principal);
             } catch (IllegalArgumentException e) {

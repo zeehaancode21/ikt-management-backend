@@ -76,12 +76,6 @@ public class ScheduledPostController {
         return ResponseEntity.ok(ApiResponse.success("Scheduled post updated.", saved));
     }
 
-    // GET /social-post/schedule/{id}/series -> every past/future occurrence of this post's recurring series
-    @GetMapping("/{id}/series")
-    public ResponseEntity<ApiResponse<List<ScheduledPost>>> series(@PathVariable Long id) {
-        return ResponseEntity.ok(ApiResponse.success(scheduledPostService.seriesHistory(id, currentUser())));
-    }
-
     // POST /social-post/schedule/{id}/cancel -> only while still PENDING
     @PostMapping("/{id}/cancel")
     public ResponseEntity<ApiResponse<ScheduledPost>> cancel(@PathVariable Long id) {

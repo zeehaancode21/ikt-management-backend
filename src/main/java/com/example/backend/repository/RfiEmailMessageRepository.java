@@ -89,16 +89,6 @@ public interface RfiEmailMessageRepository extends JpaRepository<RfiEmailMessage
          + "order by m.id")
     List<Long> findIdsWithStoredAttachmentsAfter(@Param("afterId") Long afterId, Pageable pageable);
 
-    /**
-     * "Search RFIs" with the body switch on: ids of the RFIs of ONE project that have an email (sent or received)
-     * whose subject, body or preview contains the text. {@code pattern} is already lower-case, wrapped in % and
-     * escaped with '!'. Returns ids only (a few bytes each) - nothing is stored or copied anywhere.
-     */
-    @Query("select distinct m.rfi.id from RfiEmailMessage m where m.rfi.projectName = :project and ("
-         + "lower(m.bodyText) like :pattern escape '!' or lower(m.subject) like :pattern escape '!' "
-         + "or lower(m.snippet) like :pattern escape '!')")
-    List<Long> findRfiIdsByTextInProject(@Param("project") String project, @Param("pattern") String pattern);
-
     /** Same search as above but across EVERY project (cross-project body search). Ids only. */
     @Query("select distinct m.rfi.id from RfiEmailMessage m where ("
          + "lower(m.bodyText) like :pattern escape '!' or lower(m.subject) like :pattern escape '!' "

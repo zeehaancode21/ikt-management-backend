@@ -310,23 +310,6 @@ public class FolderController {
         if (value != null) m.put(key, value);
     }
 
-    @GetMapping("/{username}/{folderId}/documents")
-    public ResponseEntity<?> getDocuments(
-            @PathVariable String username,
-            @PathVariable Long folderId) {
-        requireOwnerOrSelf(username);
-        // folderRepo.findById() would load every document of this folder WITH its file bytes
-        // (EAGER collection) only for them to be thrown away below. Read what is needed instead.
-        if (!folderRepo.existsById(folderId)) {
-            return ResponseEntity.notFound().build();
-        }
-        requireOwnerOrSelf(folderRepo.findCreatedByById(folderId).orElse(null));
-        List<Map<String, Object>> docs = documentRepo.findMetaByFolderId(folderId).stream()
-                .map(this::folderDocJson)
-                .toList();
-        return ResponseEntity.ok(docs);
-    }
-
     @PostMapping("/{username}/{folderId}/documents")
     public ResponseEntity<?> uploadDocument(
             @PathVariable String username,
@@ -400,27 +383,6 @@ public class FolderController {
         }).orElse(ResponseEntity.notFound().build());
     }
 
-    @Transactional(readOnly = true)
-    @GetMapping("/{username}/{folderId}/documents/{docId}/status")
-    public ResponseEntity<?> documentStatus(
-            @PathVariable String username,
-            @PathVariable Long folderId,
-            @PathVariable Long docId) {
-        requireOwnerOrSelf(username);
-        // Polled while an upload finishes: was loading the whole file each time.
-        return documentRepo.findMetaById(docId).map(doc -> {
-            if (doc.getFolderId() == null || !doc.getFolderId().equals(folderId)) {
-                return ResponseEntity.notFound().build();
-            }
-            requireOwnerOrSelf(folderRepo.findCreatedByById(folderId).orElse(null));
-            boolean ready = documentRepo.countWithFileData(docId) > 0;
-            return ResponseEntity.ok(Map.of(
-                    "id", docId,
-                    "status", ready ? "READY" : "PROCESSING"
-            ));
-        }).orElse(ResponseEntity.notFound().build());
-    }
-
     @DeleteMapping("/{username}/{folderId}/documents/{docId}")
     @Transactional
     public ResponseEntity<?> deleteDocument(
@@ -437,34 +399,4 @@ public class FolderController {
     }
     
 
-    @Transactional
-    @PutMapping("/{username}/{folderId}/documents/{docId}")
-    public ResponseEntity<?> updateDocument(
-            @PathVariable String username,
-            @PathVariable Long folderId,
-            @PathVariable Long docId,
-            @RequestBody Map<String, String> body) {
-        requireOwnerOrSelf(username);
-        return documentRepo.findMetaById(docId).map(found -> {
-            if (found.getFolderId() == null || !found.getFolderId().equals(folderId)) {
-                return ResponseEntity.notFound().build();
-            }
-            requireOwnerOrSelf(folderRepo.findCreatedByById(folderId).orElse(null));
-            // Old version loaded the file bytes and re-wrote them to the DB for a description edit.
-            if (body.containsKey("description")) {
-                documentRepo.updateDescription(docId, body.get("description"));
-            }
-            DocumentMetaView doc = documentRepo.findMetaById(docId).orElse(found);
-
-            Map<String, Object> result = new LinkedHashMap<>();
-            result.put("id", doc.getId());
-            result.put("originalFileName", doc.getOriginalFileName());
-            result.put("fileType", doc.getFileType());
-            result.put("fileSize", doc.getFileSize());
-            result.put("description", doc.getDescription());
-            result.put("uploadedBy", doc.getUploadedBy());
-            result.put("uploadedAt", doc.getUploadedAt() != null ? doc.getUploadedAt().toString() : "");
-            return ResponseEntity.ok(result);
-        }).orElse(ResponseEntity.notFound().build());
-    }
 }

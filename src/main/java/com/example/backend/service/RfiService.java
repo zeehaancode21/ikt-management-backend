@@ -22,14 +22,6 @@ public interface RfiService {
 
     Rfi getRfiById(Long id);
 
-    /**
-     * Read-only preview of the generated email subject + default email body
-     * for a would-be RFI on this project, WITHOUT persisting anything or
-     * consuming an RFI number. Powers the editable email-body preview on the
-     * "New RFI" form.
-     */
-    RfiEmailPreviewDto previewEmail(String projectName, String subject, Integer startingNumber);
-
     /** Same, but numbered for the team type: INTERNAL previews "iRFI#005", EXTERNAL "RFI#005". */
     RfiEmailPreviewDto previewEmail(String projectName, String subject, Integer startingNumber,
                                     com.example.backend.entity.RfiTeamType teamType);
@@ -103,20 +95,6 @@ public interface RfiService {
     ) throws Exception;
 
     /**
-     * User-controlled status change (Close / Reopen / Outstanding / Under
-     * Review / etc). Always recorded in RfiStatusHistory with changedBy and
-     * a timestamp. Never invoked automatically by the Gmail sync job — see
-     * RfiGmailSyncService, which is the only other place status is changed.
-     */
-    Rfi updateStatus(Long rfiId, RfiStatus newStatus, String note, String changedBy);
-
-    /**
-     * Same, with {@code viaInbox}: true ONLY when the status was chosen in the "add emails from the Inbox" dialog.
-     * An OLD RFI refuses every other manual status change; it accepts this one.
-     */
-    Rfi updateStatus(Long rfiId, RfiStatus newStatus, String note, String changedBy, boolean viaInbox);
-
-    /**
      * Same as the {@code viaInbox} call, plus {@code emailIds}: the Gmail ids of the emails that were JUST added together
      * with this status. The status change is stamped with the date of those emails (newest of them), so on the
      * timeline "email 1 + status 1" stay together, then "email 2 + status 2". Null / empty = the newest email of the RFI.
@@ -129,12 +107,6 @@ public interface RfiService {
      * status, the Gmail thread, or anything already sent. No-op when unchanged.
      */
     Rfi updatePriority(Long rfiId, RfiPriority priority, String changedBy);
-
-    /**
-     * The RFI's full communication + status timeline, oldest first:
-     * RFI Created -> Email Sent -> Response Received -> ... -> Status Changed.
-     */
-    List<RfiTimelineEventDto> getRfiHistory(Long rfiId);
 
     /**
      * Same timeline, but marks (per viewer) the original RFI email as

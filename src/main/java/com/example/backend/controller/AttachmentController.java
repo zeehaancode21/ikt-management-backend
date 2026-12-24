@@ -2,7 +2,6 @@
 package com.example.backend.controller;
 
 import com.example.backend.entity.Attachment;
-import com.example.backend.repository.UserRepository;
 import com.example.backend.service.FileStorageService;
 import com.example.backend.service.GmailAttachmentService;
 import com.example.backend.service.GmailEmailService;
@@ -59,9 +58,6 @@ public class AttachmentController {
 
     @Autowired
     private GmailAttachmentService gmailAttachmentService;
-
-    @Autowired
-    private UserRepository userRepository;
 
     private String currentUsername() {
         return SecurityContextHolder.getContext().getAuthentication().getName();

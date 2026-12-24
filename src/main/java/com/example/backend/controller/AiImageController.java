@@ -21,7 +21,6 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -88,28 +87,6 @@ public class AiImageController {
                 .body(Map.of(
                     "success", false,
                     "message", "Failed to fetch draft: " + e.getMessage()
-                ));
-        }
-    }
-
-    @PutMapping("/draft/{draftId}")
-    public ResponseEntity<?> updateDraft(@PathVariable String draftId, @RequestBody Map<String, Object> draftData) {
-        try {
-            logger.info("Updating draft: {} with data: {}", draftId, draftData);
-
-            Map<String, Object> response = new HashMap<>();
-            response.put("success", true);
-            response.put("draftId", draftId);
-            response.put("message", "Draft updated successfully");
-
-            return ResponseEntity.ok(response);
-
-        } catch (Exception e) {
-            logger.error("Failed to update draft: {}", draftId, e);
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                .body(Map.of(
-                    "success", false,
-                    "message", "Failed to update draft: " + e.getMessage()
                 ));
         }
     }
@@ -193,32 +170,6 @@ public class AiImageController {
             raw = raw.substring(commaIdx + 1);
         }
         return Base64.getDecoder().decode(raw);
-    }
-
-    // ===== TEMPLATED GENERATION ENDPOINTS =====
-    //
-    // Every AI-generated image goes through this flow: the user's prompt
-    // (sent to the AI exactly as typed, never modified) controls the
-    // content dropped into the fixed IK Tangience template's content
-    // area — the header, footer, logo, slogan and CONNECT NOW block always
-    // come from the template file untouched. See
-    // TemplatedImageGenerationService and TemplateImageComposerService for
-    // how that's enforced. Applying the template is always-on and is not a
-    // separate user-selectable mode.
-
-    /**
-     * Kept for backward compatibility with any existing frontend build
-     * that still polls this endpoint. The bundled company template
-     * (src/main/resources/public/template.png) is loaded once at startup
-     * and application startup fails if it can't be — so on any running
-     * instance this always reports true; there is no runtime "unavailable"
-     * state to gate the UI on anymore.
-     */
-    @GetMapping("/template-status")
-    public ResponseEntity<?> templateStatus() {
-        return ResponseEntity.ok(Map.of(
-            "available", templateImageComposerService.isTemplateAvailable()
-        ));
     }
 
     @PostMapping(value = "/generate-templated", consumes = MediaType.APPLICATION_JSON_VALUE)
@@ -359,18 +310,6 @@ public class AiImageController {
                 .header("Content-Type", contentType != null ? contentType : "image/png")
                 .header("Cache-Control", "public, max-age=600")
                 .body(data);
-    }
-
-    // ===== HEALTH CHECK =====
-
-    @GetMapping("/health")
-    public ResponseEntity<?> health() {
-        return ResponseEntity.ok(Map.of(
-            "status", "UP",
-            "service", "AI Image Generation",
-            "provider", "Pollinations.ai (free)",
-            "timestamp", System.currentTimeMillis()
-        ));
     }
 
     // ===== DTO CLASSES =====

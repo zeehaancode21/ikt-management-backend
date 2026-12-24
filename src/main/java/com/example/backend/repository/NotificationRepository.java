@@ -13,12 +13,6 @@ import com.example.backend.entity.Notification;
 public interface NotificationRepository extends JpaRepository<Notification, Long> {
 
     /**
-     * Only unread notifications for a specific user
-     */
-    @Query("SELECT DISTINCT n FROM Notification n LEFT JOIN FETCH n.attachments WHERE n.targetUsername = :username AND n.read = false ORDER BY n.createdAt DESC")
-    List<Notification> findUnreadForUser(@Param("username") String username);
-
-    /**
      * All notifications (read + unread) for a specific user
      */
     @Query("SELECT DISTINCT n FROM Notification n LEFT JOIN FETCH n.attachments WHERE n.targetUsername = :username ORDER BY n.createdAt DESC")
@@ -26,12 +20,6 @@ public interface NotificationRepository extends JpaRepository<Notification, Long
 
     @Query("SELECT DISTINCT n FROM Notification n LEFT JOIN FETCH n.attachments WHERE n.targetUsername = :username AND n.type = 'BROADCAST' ORDER BY n.createdAt DESC")
     List<Notification> findAnnouncementsForUser(@Param("username") String username);
-
-    /**
-     * Unread count for a user
-     */
-    @Query("SELECT COUNT(n) FROM Notification n WHERE n.targetUsername = :username AND n.read = false")
-    long countUnreadForUser(@Param("username") String username);
 
     /**
      * Unread counts for a user, grouped by notification type. Each row is

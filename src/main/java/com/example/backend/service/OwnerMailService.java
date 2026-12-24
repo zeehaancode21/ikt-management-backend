@@ -191,7 +191,7 @@ public class OwnerMailService {
 
     /** Everyone who has an email on their account, A-Z, with the groups they belong to. */
     public List<RecipientView> recipients() {
-        List<EmployeeRow> rows = userRepository.findAllEmployeeRows();
+        List<EmployeeRow> rows = userRepository.findActiveEmployeeRows();
 
         // custom Role Names ("Senior Checker") - one light query, no profile pictures loaded
         Map<String, String> roleNames = new HashMap<>();

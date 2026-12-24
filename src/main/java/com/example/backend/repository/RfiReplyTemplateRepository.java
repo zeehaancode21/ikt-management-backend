@@ -20,5 +20,4 @@ public interface RfiReplyTemplateRepository extends JpaRepository<RfiReplyTempla
 
     boolean existsByUsernameAndTitleIgnoreCase(String username, String title);
 
-    boolean existsByUsernameAndTitleIgnoreCaseAndIdNot(String username, String title, Long id);
 }

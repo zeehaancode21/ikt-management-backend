@@ -4,10 +4,8 @@ import java.time.LocalDate;
 import java.util.List;
 
 import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
-import org.springframework.transaction.annotation.Transactional;
 
 import com.example.backend.dto.EmployeeApprovedAggregate;
 import com.example.backend.dto.EmployeeHoursAggregate;
@@ -79,7 +77,4 @@ public interface PermissionRequestRepository extends JpaRepository<PermissionReq
                              @Param("start") LocalDate start,
                              @Param("end") LocalDate end);
 
-    @Modifying
-    @Transactional
-    void deleteByEmployeeName(String employeeName);
 }

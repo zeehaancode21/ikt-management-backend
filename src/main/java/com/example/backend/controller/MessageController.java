@@ -189,15 +189,6 @@ public ResponseEntity<Page<Message>> getConversation(
         return ResponseEntity.ok(messages);
     }
 
-    @GetMapping("/unread-count")
-    @Transactional(readOnly = true)
-    public ResponseEntity<Map<String, Long>> getUnreadCount() {
-        long count = messageRepo
-                .findByReceiverUsernameAndReadByReceiverFalse(currentUsername())
-                .size();
-        return ResponseEntity.ok(Map.of("count", count));
-    }
-
     // ── DELETE /messages/{id} → delete a single message (sender only, for everyone) ─
     @DeleteMapping("/{id}")
     @Transactional

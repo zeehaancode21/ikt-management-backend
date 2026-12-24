@@ -1,7 +1,6 @@
 package com.example.backend.service;
 
 import java.time.LocalDateTime;
-import java.util.ArrayList;
 import java.util.List;
 
 import org.slf4j.Logger;
@@ -100,57 +99,6 @@ public class ProjectStatusServiceImpl implements ProjectStatusService {
         return value.trim().replaceAll("\\s+", " ");
     }
 
-    // CREATE multiple project status (bulk insert)
-    public List<ProjectStatus> createMultipleProjectStatus(List<ProjectStatus> projectStatusList) {
-        List<ProjectStatus> savedProjects = new ArrayList<>();
-        List<String> errors = new ArrayList<>();
-        
-        for (int i = 0; i < projectStatusList.size(); i++) {
-            ProjectStatus projectStatus = projectStatusList.get(i);
-            try {
-                if (projectStatusRepository.existsByJobNumber(projectStatus.getJobNumber()) && projectStatus.getJobNumber() != null && !projectStatus.getJobNumber().isEmpty() ) {
-                    errors.add("Row " + (i + 1) + ": Job number " + projectStatus.getJobNumber() + " already exists");
-                    continue;
-                }
-                normalizeTextFields(projectStatus);
-                projectStatus.setCreatedAt(LocalDateTime.now());
-                projectStatus.setUpdatedAt(LocalDateTime.now());
-                savedProjects.add(projectStatusRepository.save(projectStatus));
-            } catch (Exception e) {
-                errors.add("Row " + (i + 1) + ": " + e.getMessage());
-            }
-        }
-        
-        if (!errors.isEmpty() && savedProjects.isEmpty()) {
-            throw new RuntimeException("Failed to create projects: " + String.join(", ", errors));
-        }
-        
-        return savedProjects;
-    }
-    
-    // CREATE multiple project status (save all at once - faster)
-    public List<ProjectStatus> createMultipleProjectStatusBulk(List<ProjectStatus> projectStatusList) {
-        java.util.Set<String> seenInThisBatch = new java.util.HashSet<>();
-
-        for (ProjectStatus projectStatus : projectStatusList) {
-            String jobNumber = projectStatus.getJobNumber();
-            boolean hasJobNumber = jobNumber != null && !jobNumber.isEmpty();
-
-            if (hasJobNumber && projectStatusRepository.existsByJobNumber(jobNumber)) {
-                throw new RuntimeException("Project status with job number " + jobNumber + " already exists");
-            }
-            if (hasJobNumber && !seenInThisBatch.add(jobNumber)) {
-                throw new RuntimeException("Duplicate job number " + jobNumber + " within the uploaded batch");
-            }
-
-            normalizeTextFields(projectStatus);
-            projectStatus.setCreatedAt(LocalDateTime.now());
-            projectStatus.setUpdatedAt(LocalDateTime.now());
-        }
-
-        return projectStatusRepository.saveAll(projectStatusList);
-    }
-
     /**
      * Updates a project status record. If the project name (or client)
      * changes here, the rename is cascaded to every other table that stores
@@ -247,21 +195,6 @@ public class ProjectStatusServiceImpl implements ProjectStatusService {
         projectStatusRepository.delete(projectStatus);
     }
     
-    @Override
-    public List<ProjectStatus> getProjectStatusByClient(String client) {
-        return projectStatusRepository.findByClient(client);
-    }
-    
-    @Override
-    public List<ProjectStatus> getProjectStatusByYear(String year) {
-        return projectStatusRepository.findByYear(year);
-    }
-    
-    @Override
-    public List<ProjectStatus> getProjectStatusByClientAndYear(String client, String year) {
-        return projectStatusRepository.findByClientAndYear(client, year);
-    }
-
     /**
      * Propagates a project-status rename/re-client to every table that
      * stores the project name (and client) as denormalized plain text.

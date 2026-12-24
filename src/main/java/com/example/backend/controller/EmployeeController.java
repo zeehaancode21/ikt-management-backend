@@ -6,12 +6,8 @@ import com.example.backend.dto.UpdateEmployeeRequest;
 import com.example.backend.entity.EmployeeProfile;
 import com.example.backend.entity.User;
 import com.example.backend.repository.EmployeeProfileRepository;
-import com.example.backend.repository.LeaveRequestRepository;
-import com.example.backend.repository.MessageRepository;
-import com.example.backend.repository.NotificationRepository;
+import com.example.backend.repository.FcmTokenRepository;
 import com.example.backend.repository.UserRepository;
-import com.example.backend.repository.WorkReportRepository;
-import com.example.backend.service.EmployeeService;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
@@ -34,7 +30,7 @@ public class EmployeeController {
     private final UserRepository repo;
 
     @Autowired
-    private EmployeeService employeeService;
+    private FcmTokenRepository fcmTokenRepository;
 
     @Autowired
     private com.example.backend.security.CustomUserDetailsService userDetailsCache;
@@ -66,8 +62,11 @@ public class EmployeeController {
 
         @GetMapping
     // @PreAuthorize("hasAnyRole('OWNER', 'MANAGER')")
-    public List<EmployeeResponseDto> getAll() {
-        List<UserRepository.EmployeeRow> users = repo.findAllEmployeeRows();
+    public List<EmployeeResponseDto> getAll(@RequestParam(defaultValue = "false") boolean includeInactive) {
+        // Deactivated people are left out of pickers (messages, RFI) unless asked for.
+        List<UserRepository.EmployeeRow> users = includeInactive
+                ? repo.findAllEmployeeRows()
+                : repo.findActiveEmployeeRows();
 
         List<String> usernames = users.stream().map(UserRepository.EmployeeRow::getUsername).toList();
         Map<String, String> roleNamesByUsername = employeeProfileRepository
@@ -82,7 +81,8 @@ public class EmployeeController {
                         user.getUsername(),
                         user.getEmail(),
                         user.getRole(),
-                        roleNamesByUsername.get(user.getUsername())
+                        roleNamesByUsername.get(user.getUsername()),
+                        !Boolean.FALSE.equals(user.getActive())
                 ))
                 .toList();
     }
@@ -90,7 +90,8 @@ public class EmployeeController {
     private EmployeeResponseDto toResponseDto(User user) {
         String roleName = employeeProfileRepository.findRoleNameByUsername(user.getUsername()) // no picture load
                 .orElse(null);
-        return new EmployeeResponseDto(user.getId(), user.getUsername(), user.getEmail(), user.getRole(), roleName);
+        return new EmployeeResponseDto(user.getId(), user.getUsername(), user.getEmail(), user.getRole(), roleName,
+                !user.isDeactivated());
     }
 
     /**
@@ -138,17 +139,27 @@ public class EmployeeController {
     }
 
     /**
-     * Deletes an employee and cascades their data. Previously had NO
-     * authorization check — any authenticated user (any role) could delete
-     * any other employee, including an OWNER.
+     * Deactivates or reactivates an employee. OWNER only. Nothing is deleted:
+     * the account just cannot be used while it is inactive.
      */
-    @DeleteMapping("/{id}")
+    @PutMapping("/{id}/active")
     @PreAuthorize("hasRole('OWNER')")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void delete(@PathVariable Long id) {
-        if (!repo.existsById(id)) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Employee not found");
+    public void setActive(@PathVariable Long id, @RequestBody Map<String, Boolean> body) {
+        Boolean active = body.get("active");
+        if (active == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "active must be true or false");
         }
-        employeeService.deleteAllLeaveRequestsForUser(id);
+        User user = repo.findById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Employee not found"));
+        // Also stops an owner from locking themselves out.
+        if (!active && "OWNER".equalsIgnoreCase(user.getRole())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "An owner account cannot be deactivated");
+        }
+        repo.setActive(id, active);
+        userDetailsCache.evict(user.getUsername()); // takes effect on their next request
+        if (!active) {
+            fcmTokenRepository.deleteByUsername(user.getUsername()); // stop push notifications
+        }
     }
 }

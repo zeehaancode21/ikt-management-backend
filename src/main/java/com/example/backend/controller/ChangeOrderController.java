@@ -35,13 +35,6 @@ public class ChangeOrderController {
         return ResponseEntity.ok(ApiResponse.success(changeOrders));
     }
 
-    // GET single change order by ID
-    @GetMapping("/change-orders/{id}")
-    public ResponseEntity<ApiResponse<ChangeOrder>> getChangeOrderById(@PathVariable Long id) {
-        ChangeOrder changeOrder = changeOrderService.getChangeOrderById(id);
-        return ResponseEntity.ok(ApiResponse.success(changeOrder));
-    }
-
     // POST create single change order (projectName is the toggle/ref key)
     @PostMapping("/project-status/{projectName}/change-orders")
     public ResponseEntity<ApiResponse<List<ChangeOrder>>> createChangeOrders(

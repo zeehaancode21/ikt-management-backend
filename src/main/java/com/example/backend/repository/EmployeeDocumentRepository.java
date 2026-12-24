@@ -11,10 +11,7 @@ import java.util.List;
 import java.util.Optional;
 
 public interface EmployeeDocumentRepository extends JpaRepository<EmployeeDocument, Long> {
-    List<EmployeeDocument> findByEmployeeUsername(String employeeUsername);
     Optional<EmployeeDocument> findByEmployeeUsernameAndDocType(String employeeUsername, DocumentType docType);
-
-   List<EmployeeDocument> findByEmployeeUsernameIn(List<String> employeeUsernames);
 
     // Metadata-only reads: never select encrypted_file_data.
     String META_SELECT =

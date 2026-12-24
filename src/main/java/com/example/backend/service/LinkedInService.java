@@ -38,14 +38,6 @@ public class LinkedInService {
     }
 
     /**
-     * Post content to LinkedIn with provided token (no image attachment).
-     * Kept for backward compatibility with any other callers.
-     */
-    public String postContent(String content, String topic, String providedToken) throws Exception {
-        return postContent(content, topic, providedToken, null);
-    }
-
-    /**
      * Post content to LinkedIn with provided token, optionally attaching an
      * image. {@code imageBase64} is expected as a base64 data URL
      * (e.g. "data:image/png;base64,....") or a bare base64 string — both are
@@ -255,35 +247,6 @@ public class LinkedInService {
         }
 
         return assetUrn;
-    }
-
-    /**
-     * Validate LinkedIn access token
-     */
-    public boolean validateToken(String token) throws Exception {
-        String tokenToValidate = (token != null && !token.isEmpty()) ? token : defaultAccessToken;
-        
-        if (tokenToValidate == null || tokenToValidate.isEmpty()) {
-            return false;
-        }
-
-        try {
-            HttpHeaders headers = new HttpHeaders();
-            headers.setBearerAuth(tokenToValidate);
-            headers.add("X-Restli-Protocol-Version", "2.0.0");
-            
-            HttpEntity<String> entity = new HttpEntity<>(headers);
-            ResponseEntity<String> response = restTemplate.exchange(
-                "https://api.linkedin.com/v2/userinfo",
-                HttpMethod.GET,
-                entity,
-                String.class
-            );
-            
-            return response.getStatusCode() == HttpStatus.OK;
-        } catch (Exception e) {
-            return false;
-        }
     }
 
     /**

@@ -490,24 +490,6 @@ public class GmailEmailService {
         return subject.replaceFirst("(?i)^\\s*((re|fw|fwd)\\s*:\\s*)+", "").trim();
     }
 
-    // ── Fetching ─────────────────────────────────────────────────────────
-
-    /**
-     * Fetches all messages in a Gmail thread.
-     * Used by RfiGmailSyncService to retrieve replies to an RFI email.
-     * 
-     * @param threadId Gmail thread ID
-     * @return List of GmailFetchedMessage objects
-     */
-    /**
-     * Fetches all messages in a Gmail thread, using the single legacy
-     * globally-configured account. Kept only for any not-yet-updated
-     * caller — RfiGmailSyncService now calls the per-user overload below.
-     */
-    public List<GmailFetchedMessage> fetchThreadMessages(String threadId) throws Exception {
-        return fetchThreadMessages(threadId, refreshToken, clientId, clientSecret);
-    }
-
     /**
      * Fetches all messages in a Gmail thread, authenticating as a SPECIFIC
      * account (that RFI's own sender's RFI Settings) rather than the
@@ -548,22 +530,6 @@ public class GmailEmailService {
             log.error("Error fetching Gmail thread {}: {}", threadId, e.getMessage());
             throw e;
         }
-    }
-
-    /**
-     * Searches Gmail for threads matching a subject line.
-     * Used as a fallback for RFIs that predate thread ID tracking.
-     * 
-     * @param subject email subject to search for
-     * @return List of matching Gmail thread IDs
-     */
-    /**
-     * Searches Gmail for threads matching a subject line, using the single
-     * legacy globally-configured account. Kept only for any not-yet-updated
-     * caller — RfiGmailSyncService now calls the per-user overload below.
-     */
-    public List<String> searchThreadIdsBySubject(String subject) throws Exception {
-        return searchThreadIdsBySubject(subject, refreshToken, clientId, clientSecret);
     }
 
     /**
@@ -781,63 +747,6 @@ public class GmailEmailService {
         Message msg = gmail.users().messages().get("me", messageId).setFormat("full").execute();
         return parseGmailMessage(msg);
     }
-
-    /**
-     * Fetches the full attachment bytes from a Gmail message.
-     * Used by RfiGmailSyncService to download attachments from incoming replies.
-     * 
-     * @param messageId Gmail message ID
-     * @param attachmentId Gmail attachment ID
-     * @return The raw attachment bytes
-     */
-    /**
-     * Fetches the full attachment bytes from a Gmail message, using the
-     * single legacy globally-configured account. Kept only for any
-     * not-yet-updated caller — RfiGmailSyncService now calls the per-user
-     * overload below.
-     */
-    public byte[] fetchAttachmentBytes(String messageId, String attachmentId) throws Exception {
-        return fetchAttachmentBytes(messageId, attachmentId, refreshToken, clientId, clientSecret);
-    }
-
-    /**
-     * Fetches the full attachment bytes from a Gmail message, authenticating
-     * as a SPECIFIC account (that RFI's own sender's RFI Settings).
-     * Used by RfiGmailSyncService to download attachments from incoming replies.
-     * 
-     * @param messageId Gmail message ID
-     * @param attachmentId Gmail attachment ID
-     * @param refreshTokenToUse the sender's own OAuth refresh token
-     * @param clientIdToUse the sender's own OAuth Client ID
-     * @param clientSecretToUse the sender's own OAuth Client Secret
-     * @return The raw attachment bytes
-     */
-    public byte[] fetchAttachmentBytes(
-            String messageId, String attachmentId,
-            String refreshTokenToUse, String clientIdToUse, String clientSecretToUse) throws Exception {
-        Gmail gmail = buildGmailService(
-                (refreshTokenToUse != null && !refreshTokenToUse.isBlank()) ? refreshTokenToUse : refreshToken,
-                (clientIdToUse != null && !clientIdToUse.isBlank()) ? clientIdToUse : clientId,
-                (clientSecretToUse != null && !clientSecretToUse.isBlank()) ? clientSecretToUse : clientSecret);
-
-        try {
-            MessagePartBody attachment = 
-                    gmail.users().messages().attachments()
-                            .get("me", messageId, attachmentId)
-                            .execute();
-
-            String data = attachment.getData();
-            if (data != null) {
-                return Base64.getUrlDecoder().decode(data);
-            }
-            return new byte[0];
-        } catch (Exception e) {
-            log.error("Error fetching attachment {} from message {}: {}", 
-                    attachmentId, messageId, e.getMessage());
-            throw e;
-        }
-    }
-
 
     // ── Reading attachments straight from Gmail (nothing is stored in our database) ──────────
 
@@ -1070,21 +979,6 @@ public class GmailEmailService {
                 collectFileParts(child, out);
             }
         }
-    }
-
-    // ── Helpers ──────────────────────────────────────────────────────────
-
-    /**
-     * Builds and authenticates a Gmail service instance using the single
-     * legacy globally-configured GMAIL_REFRESH_TOKEN. Only used by the
-     * no-arg fallback overloads above (fetchThreadMessages(threadId),
-     * searchThreadIdsBySubject(subject), fetchAttachmentBytes(id, attId))
-     * for any not-yet-updated caller — RfiGmailSyncService now always
-     * calls the per-user overloads with that RFI's own sender's RFI
-     * Settings credentials instead.
-     */
-    private Gmail buildGmailService() throws Exception {
-        return buildGmailService(refreshToken, clientId, clientSecret);
     }
 
     /**

@@ -4,7 +4,6 @@ import java.time.LocalDateTime;
 import java.util.Optional;
 
 import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -47,15 +46,4 @@ public interface RfiSettingsRepository extends JpaRepository<RfiSettings, Long> 
          + "from RfiSettings s where s.user.id = :userId")
     Optional<CredentialRow> findCredentialRowByUserId(@Param("userId") Long userId);
 
-    /**
-     * Per-project addresses (JSON text) of one user. ONE column only, so the OAuth secret / token
-     * columns of the settings row are never loaded just to read addresses.
-     */
-    @Query("select s.projectContactsJson from RfiSettings s where s.user.id = :userId")
-    Optional<String> findProjectContactsJsonByUserId(@Param("userId") Long userId);
-
-    /** Writes only that one column. Returns 0 when the user has no settings row yet. */
-    @Modifying
-    @Query("update RfiSettings s set s.projectContactsJson = :json where s.user.id = :userId")
-    int updateProjectContactsJson(@Param("userId") Long userId, @Param("json") String json);
 }

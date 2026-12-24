@@ -84,6 +84,13 @@ public class JwtFilter extends OncePerRequestFilter {
         try {
             UserDetails userDetails = userDetailsService.loadUserByUsername(username);
 
+            if (!userDetails.isEnabled()) {
+                response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+                response.setContentType("application/json");
+                response.getWriter().write("{\"error\":\"This account has been deactivated\"}");
+                return;
+            }
+
             UsernamePasswordAuthenticationToken authToken =
                     new UsernamePasswordAuthenticationToken(
                             userDetails,

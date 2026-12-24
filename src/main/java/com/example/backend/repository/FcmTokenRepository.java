@@ -17,6 +17,7 @@ public interface FcmTokenRepository extends JpaRepository<FcmToken, Long> {
     Optional<FcmToken> findByUsernameAndToken(String username, String token);
 
     // Delete all tokens for a user (on logout)
+    @org.springframework.transaction.annotation.Transactional
     void deleteByUsername(String username);
 
     // Delete a specific token

@@ -5,7 +5,6 @@ import java.util.Map;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.core.userdetails.UserDetails;
-import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -53,18 +52,4 @@ public class FcmTokenController {
         }
     }
 
-    @DeleteMapping("/fcm-token")
-    public ResponseEntity<?> removeToken(@RequestBody Map<String, String> body) {
-        try {
-            String token = body.get("token");
-            if (token != null) {
-                fcmService.deleteToken(token);
-            }
-            return ResponseEntity.ok(Map.of("message", "FCM token removed"));
-        } catch (Exception e) {
-            return ResponseEntity.internalServerError().body(Map.of(
-                "error", "Failed to remove FCM token: " + e.getMessage()
-            ));
-        }
-    }
 }

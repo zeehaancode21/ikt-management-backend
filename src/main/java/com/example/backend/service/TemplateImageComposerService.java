@@ -92,16 +92,6 @@ public class TemplateImageComposerService {
     }
 
     /**
-     * The bundled template is always available once the application has
-     * started successfully (loadTemplate() above fails startup otherwise).
-     * Kept as a cheap sanity check for callers, not as a "maybe missing"
-     * runtime toggle.
-     */
-    public boolean isTemplateAvailable() {
-        return cachedTemplate != null;
-    }
-
-    /**
      * Draws AI-generated content (PNG/JPEG bytes, any size) into the fixed
      * content area of a fresh copy of the template, and returns the
      * composed image as PNG bytes. The template itself is never mutated —

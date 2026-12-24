@@ -12,10 +12,6 @@ public interface ProjectStatusService {
     List<ProjectYearOption> getProjectsByClientGroupedByYear(String client);
     ProjectStatus getProjectStatusByJobNumber(String jobNumber);
     ProjectStatus createProjectStatus(ProjectStatus projectStatus);
-    List<ProjectStatus> createMultipleProjectStatusBulk(List<ProjectStatus> projectStatusList);
     ProjectStatus updateProjectStatus(Long projectStatusId, ProjectStatus projectStatus);
     void deleteProjectStatus(Long id);
-    List<ProjectStatus> getProjectStatusByClient(String client);
-    List<ProjectStatus> getProjectStatusByYear(String year);
-    List<ProjectStatus> getProjectStatusByClientAndYear(String client, String year);
 }

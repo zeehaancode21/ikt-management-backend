@@ -32,8 +32,6 @@ import java.util.Optional;
 @RequestMapping("/weekend-attendance")
 public class WeekendAttendanceController {
 
-    private boolean bypassWeekendCheck=true;
-
     private static final List<String> APPROVER_ROLES = List.of("OWNER", "ADMIN", "MANAGER");
 
     private final WeekendAttendanceRepository repo;

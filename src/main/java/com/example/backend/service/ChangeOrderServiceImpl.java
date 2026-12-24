@@ -45,12 +45,6 @@ public class ChangeOrderServiceImpl implements ChangeOrderService {
     }
 
     @Override
-    public ChangeOrder getChangeOrderById(Long id) {
-        return changeOrderRepository.findById(id)
-            .orElseThrow(() -> new ResourceNotFoundException("Change order not found with id: " + id));
-    }
-
-    @Override
     public ChangeOrder createChangeOrder(String projectName, ChangeOrder changeOrder) {
         if (!projectStatusRepository.existsByProjectName(projectName)) {
             throw new ResourceNotFoundException("Project not found: " + projectName);
@@ -70,6 +64,11 @@ public class ChangeOrderServiceImpl implements ChangeOrderService {
         changeOrder.setUpdatedAt(LocalDateTime.now());
 
         return changeOrderRepository.save(changeOrder);
+    }
+
+    private ChangeOrder getChangeOrderById(Long id) {
+        return changeOrderRepository.findById(id)
+            .orElseThrow(() -> new ResourceNotFoundException("Change order not found with id: " + id));
     }
 
     @Override

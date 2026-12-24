@@ -5,7 +5,6 @@ import java.util.List;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.context.SecurityContextHolder;
-import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -96,13 +95,6 @@ public class OwnerMailController {
     @GetMapping("/history/{id}")
     public ResponseEntity<ApiResponse<HistoryDetail>> detail(@PathVariable Long id) {
         return ResponseEntity.ok(ApiResponse.success(service.detail(me(), id)));
-    }
-
-    @DeleteMapping("/history/{id}")
-    public ResponseEntity<ApiResponse<DeleteResult>> deleteOne(
-            @PathVariable Long id,
-            @RequestParam(defaultValue = "false") boolean gmail) {
-        return ResponseEntity.ok(ApiResponse.success(service.delete(me(), List.of(id), gmail)));
     }
 
     @PostMapping("/history/delete")

@@ -113,21 +113,4 @@ public class SocialHubController {
         }
     }
 
-    @PostMapping("/linkedin/validate-token")
-    public Map<String, Object> validateLinkedInToken(@RequestBody Map<String, String> request) {
-        String token = request.get("token");
-        
-        try {
-            boolean isValid = linkedInService.validateToken(token);
-            Map<String, Object> response = new HashMap<>();
-            response.put("success", true);
-            response.put("valid", isValid);
-            return response;
-        } catch (Exception e) {
-            Map<String, Object> response = new HashMap<>();
-            response.put("success", false);
-            response.put("message", e.getMessage());
-            return response;
-        }
-    }
 }

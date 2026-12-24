@@ -67,6 +67,18 @@ public class User {
     @Column(name = "projects_access")
     private Boolean projectsAccess = false;
 
+    // false = deactivated by the OWNER: cannot log in, all records are kept. NULL (old rows) = active.
+    // @JsonIgnore: can only be changed through PUT /employees/{id}/active.
+    // Run once if you use JPA_DDL_AUTO=none:  ALTER TABLE users ADD COLUMN active BOOLEAN NULL;
+    @JsonIgnore
+    @Column(name = "active")
+    private Boolean active = true;
+
+    @JsonIgnore
+    public boolean isDeactivated() {
+        return Boolean.FALSE.equals(active);
+    }
+
     /** Blue: the colour every user starts with (the app's original look). */
     public static final String DEFAULT_THEME_COLOR = "#1a6cf0";
 

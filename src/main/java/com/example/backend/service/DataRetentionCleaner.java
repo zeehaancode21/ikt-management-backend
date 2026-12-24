@@ -132,11 +132,6 @@ public class DataRetentionCleaner {
         }
     }
 
-    /** Human-readable result of the most recent run (also logged). */
-    public String getLastSummary() {
-        return lastSummary;
-    }
-
     private void runOnce() {
         String m = mode == null ? "" : mode.trim().toLowerCase(Locale.ROOT);
         boolean off = m.equals("off");

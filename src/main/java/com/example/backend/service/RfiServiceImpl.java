@@ -204,14 +204,6 @@ public class RfiServiceImpl implements RfiService {
         return projectLocks[Math.floorMod(h, LOCK_STRIPES)];
     }
 
-    /**
-     * Runs the database part that follows an email that has ALREADY gone out (plain version: if every
-     * retry fails the user gets an error telling them NOT to send again).
-     */
-    private <T> T persistAfterSend(String what, GmailSendResult sent, Supplier<T> action) {
-        return persistAfterSend(what, sent, action, null, null);
-    }
-
     /** Waits (ms) between the immediate save attempts: 5 attempts in total, about 7 seconds at most. */
     private static final long[] SAVE_RETRY_WAITS_MS = {300L, 1000L, 2000L, 4000L};
 
@@ -403,17 +395,6 @@ public class RfiServiceImpl implements RfiService {
 
         return rfiRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("RFI not found with ID: " + id));
-    }
-
-    /**
-     * Read-only preview of the generated email subject + default body for a
-     * would-be RFI on this project — same format createAndSendRfi falls back
-     * to, but computed without persisting anything or consuming an RFI
-     * number. Backs the editable email-body preview on the "New RFI" form.
-     */
-    @Override
-    public RfiEmailPreviewDto previewEmail(String projectName, String subject, Integer startingNumber) {
-        return previewEmail(projectName, subject, startingNumber, RfiTeamType.EXTERNAL);
     }
 
     @Override
@@ -1184,24 +1165,6 @@ public class RfiServiceImpl implements RfiService {
         }
     }
 
-    /**
-     * User-controlled status transition. Always logged to RfiStatusHistory.
-     * This is the ONLY way an RFI is manually closed/reopened/etc — the
-     * Gmail sync job (RfiGmailSyncService) only ever moves a non-terminal
-     * RFI to RESPONSE_RECEIVED, and never touches CLOSED/CANCELLED RFIs.
-     */
-    @Override
-    @Transactional
-    public Rfi updateStatus(Long rfiId, RfiStatus newStatus, String note, String changedBy) {
-        return updateStatus(rfiId, newStatus, note, changedBy, false);
-    }
-
-    @Override
-    @Transactional
-    public Rfi updateStatus(Long rfiId, RfiStatus newStatus, String note, String changedBy, boolean viaInbox) {
-        return updateStatus(rfiId, newStatus, note, changedBy, viaInbox, null);
-    }
-
     @Override
     @Transactional
     public Rfi updateStatus(Long rfiId, RfiStatus newStatus, String note, String changedBy, boolean viaInbox,
@@ -1333,15 +1296,6 @@ public class RfiServiceImpl implements RfiService {
             candidate = number + CANCELLED_SUFFIX + i;
         }
         rfi.setRfiNumber(candidate);
-    }
-
-    /**
-     * Builds the chronological (oldest-first) timeline the frontend renders:
-     * RFI Created -> Email Sent -> Response Received -> ... -> Status Changed.
-     */
-    @Override
-    public List<RfiTimelineEventDto> getRfiHistory(Long rfiId) {
-        return getRfiHistory(rfiId, null);
     }
 
     @Override
@@ -3218,12 +3172,6 @@ public class RfiServiceImpl implements RfiService {
         return nextRfiNumber(startingNumber, teamType, all,
                 rfiNumberReservations.reservedNumbers(projectName),
                 all.isEmpty() ? List.of() : rfiRepository.findLegacyRfiNumbersByProjectName(projectName));
-    }
-
-    /** Same, without any knowledge of old RFIs (kept so every older caller still compiles). */
-    private String nextRfiNumber(Integer startingNumber, RfiTeamType teamType,
-                                 List<String> allNumbersIncludingCancelled, List<String> reserved) {
-        return nextRfiNumber(startingNumber, teamType, allNumbersIncludingCancelled, reserved, List.of());
     }
 
     /**

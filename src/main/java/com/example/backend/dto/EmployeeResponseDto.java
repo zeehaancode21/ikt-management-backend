@@ -23,4 +23,5 @@ public class EmployeeResponseDto {
     private String email;
     private String role;
     private String roleName;
+    private boolean active;
 }

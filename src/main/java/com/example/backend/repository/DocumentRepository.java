@@ -26,15 +26,6 @@ public interface DocumentRepository extends JpaRepository<Document, Long> {
           + "d.uploadStatus as uploadStatus, d.uploadedAt as uploadedAt, f.id as folderId "
           + "from Document d left join d.folder f ";
 
-    @Query(META_SELECT + "order by d.uploadedAt desc")
-    List<DocumentMetaView> findAllMeta();
-
-    @Query(META_SELECT + "where d.projectName = :projectName order by d.uploadedAt desc")
-    List<DocumentMetaView> findMetaByProjectName(@Param("projectName") String projectName);
-
-    @Query(META_SELECT + "where f.id = :folderId order by d.uploadedAt desc")
-    List<DocumentMetaView> findMetaByFolderId(@Param("folderId") Long folderId);
-
     @Query(META_SELECT + "where d.id = :id")
     Optional<DocumentMetaView> findMetaById(@Param("id") Long id);
 
@@ -51,23 +42,6 @@ public interface DocumentRepository extends JpaRepository<Document, Long> {
     @Query("delete from Document d where d.folder.id in :folderIds")
     int deleteAllInFolders(@Param("folderIds") Collection<Long> folderIds);
 
-    /** True once the file bytes have been stored (checked in the DB, bytes not transferred). */
-    @Query("select count(d) from Document d where d.id = :id and d.fileData is not null")
-    long countWithFileData(@Param("id") Long id);
-
-    // ── Writes that do not load or rewrite the file bytes ────────────────────
-    @Modifying
-    @Transactional
-    @Query("update Document d set d.description = :description, d.category = :category, "
-         + "d.projectName = :projectName where d.id = :id")
-    int updateMeta(@Param("id") Long id, @Param("description") String description,
-                   @Param("category") String category, @Param("projectName") String projectName);
-
-    @Modifying
-    @Transactional
-    @Query("update Document d set d.description = :description where d.id = :id")
-    int updateDescription(@Param("id") Long id, @Param("description") String description);
-
     /** deleteById() loads the entity (and its blob) first; this is a single DELETE. */
     @Modifying
     @Transactional
@@ -78,9 +52,4 @@ public interface DocumentRepository extends JpaRepository<Document, Long> {
     @Transactional
     void deleteByUploadedBy(String username);
 
-    /** Renames a project across all documents that reference it (no client column on this table). */
-    @Modifying
-    @Transactional
-    @Query("UPDATE Document d SET d.projectName = :newName WHERE d.projectName = :oldName")
-    int renameProject(@Param("oldName") String oldName, @Param("newName") String newName);
 }

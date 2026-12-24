@@ -194,31 +194,6 @@ public class RfiSettingsService {
     }
     
     /**
-     * Validate if the refresh token is still valid
-     */
-    public boolean validateToken(String encryptedToken, String gmailEmail) {
-        try {
-            if (encryptedToken == null || encryptedToken.isEmpty()) {
-                return false;
-            }
-            
-            if (gmailEmail == null || gmailEmail.isEmpty()) {
-                return false;
-            }
-            
-            // Try to decrypt to verify token format
-            String decryptedToken = decryptToken(encryptedToken);
-            
-            // Token should be long enough for OAuth refresh token
-            return decryptedToken != null && !decryptedToken.isEmpty() && decryptedToken.length() > 10;
-            
-        } catch (Exception e) {
-            log.error("Token validation failed", e);
-            return false;
-        }
-    }
-    
-    /**
      * Clear the stored token for a user
      */
     @Transactional

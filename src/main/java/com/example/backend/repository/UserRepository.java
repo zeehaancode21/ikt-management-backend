@@ -17,15 +17,6 @@ public interface UserRepository extends JpaRepository<User, Long> {
 
     Optional<User> findFirstByEmailIgnoreCase(String email);
 
-    /** Ids of every user who has been granted RFI module access. */
-    @Query("SELECT u.id FROM User u WHERE u.rfiAccess = true")
-    List<Long> findRfiAccessUserIds();
-
-
-    /** The flag for one login. Empty (no such user / NULL column) is treated as "no access". */
-    @Query("SELECT u.rfiAccess FROM User u WHERE u.username = :username")
-    Optional<Boolean> findRfiAccessByUsername(@Param("username") String username);
-
     /**
      * Sets the RFI level in ONE statement (so the two flags can never disagree):
      *   NONE      -> rfiAccess=false, rfiViewOnly=false
@@ -75,10 +66,22 @@ public interface UserRepository extends JpaRepository<User, Long> {
         String getUsername();
         String getEmail();
         String getRole();
+        Boolean getActive();
     }
 
-    @Query("SELECT u.id AS id, u.username AS username, u.email AS email, u.role AS role FROM User u")
+    @Query("SELECT u.id AS id, u.username AS username, u.email AS email, u.role AS role, u.active AS active FROM User u")
     List<EmployeeRow> findAllEmployeeRows();
+
+    /** Same as above, without deactivated accounts. */
+    @Query("SELECT u.id AS id, u.username AS username, u.email AS email, u.role AS role, u.active AS active "
+            + "FROM User u WHERE u.active IS NULL OR u.active = true")
+    List<EmployeeRow> findActiveEmployeeRows();
+
+    /** Returns rows changed (0 = no such user). Writes only this one column. */
+    @Transactional
+    @Modifying
+    @Query("UPDATE User u SET u.active = :active WHERE u.id = :id")
+    int setActive(@Param("id") Long id, @Param("active") boolean active);
 
     @Query("SELECT u.username FROM User u WHERE u.role IN :roles")
     List<String> findUsernamesByRoles(@Param("roles") List<String> roles);

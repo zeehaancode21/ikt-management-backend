@@ -51,10 +51,6 @@ public interface RfiRepository extends JpaRepository<Rfi, Long> {
     @EntityGraph(attributePaths = "attachment")
     List<Rfi> findByProjectNameOrderByIdAsc(String projectName);
 
-    /** "Search RFIs" body switch: RFIs of one project whose first (composed) email body contains the text. Ids only. */
-    @Query("SELECT r.id FROM Rfi r WHERE r.projectName = :project AND lower(r.emailBody) LIKE :pattern ESCAPE '!'")
-    List<Long> findIdsByEmailBodyInProject(@Param("project") String project, @Param("pattern") String pattern);
-
     /** Cross-project body search: RFIs of ANY project whose first (composed) email body contains the text. Ids only. */
     @Query("SELECT r.id FROM Rfi r WHERE lower(r.emailBody) LIKE :pattern ESCAPE '!'")
     List<Long> findIdsByEmailBodyAllProjects(@Param("pattern") String pattern);
@@ -108,12 +104,6 @@ public interface RfiRepository extends JpaRepository<Rfi, Long> {
             + "WHERE sent_by IS NOT NULL AND CHAR_LENGTH(sent_by) <> CHAR_LENGTH(TRIM(sent_by))",
             nativeQuery = true)
     int trimSentBy();
-
-    /**
-     * Counts the number of RFIs for a given project.
-     * Used to generate the next sequential RFI number.
-     */
-    long countByProjectName(String projectName);
 
     /** Every email subject already used by an RFI of this project (to keep subjects unique). */
     @Query("SELECT r.generatedEmailSubject FROM Rfi r WHERE r.projectName = :projectName")
@@ -178,24 +168,6 @@ public interface RfiRepository extends JpaRepository<Rfi, Long> {
            "FROM Rfi r WHERE r.projectName IS NOT NULL " +
            "GROUP BY r.projectName, r.status, r.priority, r.teamType")
     List<SummaryGroupRow> findSummaryGroups();
-
-    /** Four small columns of one RFI: all the RFI Dashboard "Projects" cards need to count it. */
-    interface SummaryRow {
-        String getProjectName();
-        RfiStatus getStatus();
-        RfiPriority getPriority();
-        LocalDateTime getCreatedAt();
-        /** INTERNAL (employees only) or EXTERNAL (client). Internal RFIs must not count as "waiting on the client". */
-        RfiTeamType getTeamType();
-    }
-
-    /**
-     * Light read for the per-project RFI numbers. Loads NO email bodies and NO attachments
-     * (unlike findAllWithFilters), so it stays fast however many RFIs there are.
-     */
-    @Query("SELECT r.projectName AS projectName, r.status AS status, r.priority AS priority, r.createdAt AS createdAt, r.teamType AS teamType " +
-           "FROM Rfi r WHERE r.projectName IS NOT NULL")
-    List<SummaryRow> findSummaryRows();
 
     /**
      * "My RFIs" (dashboard): every RFI whose To, CC or From (sender) text contains the given

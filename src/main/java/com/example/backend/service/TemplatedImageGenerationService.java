@@ -45,16 +45,6 @@ public class TemplatedImageGenerationService {
     }
 
     /**
-     * The bundled company template ships with the app and is loaded at
-     * startup (see TemplateImageComposerService) — it is not something
-     * that can be unavailable at runtime, so this always returns true on
-     * a running instance. Kept for callers that want an explicit check.
-     */
-    public boolean isTemplateAvailable() {
-        return templateImageComposerService.isTemplateAvailable();
-    }
-
-    /**
      * Generates `count` finished, template-composed images for the given
      * user prompt. Each call generates its own content graphic (different
      * seed) so multiple options are meaningfully different, then composites

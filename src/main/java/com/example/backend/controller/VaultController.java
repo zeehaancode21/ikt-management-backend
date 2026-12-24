@@ -19,7 +19,6 @@ import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBo
 
 import javax.crypto.CipherInputStream;
 import jakarta.servlet.http.HttpServletRequest;
-import java.io.IOException;
 import java.io.OutputStream;
 import java.util.*;
 import java.util.concurrent.Executor;
@@ -60,25 +59,6 @@ public class VaultController {
 
     private String currentUsername() {
         return SecurityContextHolder.getContext().getAuthentication().getName();
-    }
-
-     private boolean isOwner(String username) {
-        return userRepo.findByUsername(username)
-                .map(u -> {
-                    String role = u.getRole();
-                    boolean isOwner = role != null && role.trim().equalsIgnoreCase("OWNER");
-                    return isOwner;
-                })
-                .orElseGet(() -> {
-                    return false;
-                });
-    }
-
-    private void requireOwnerOrSelf(String targetUsername) {
-        String actor = currentUsername();
-        if (!actor.equals(targetUsername) && !isOwner(actor)) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Not allowed to access this employee's data");
-        }
     }
 
     private void requireOwner() {

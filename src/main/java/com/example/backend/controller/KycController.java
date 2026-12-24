@@ -174,14 +174,6 @@ public class KycController {
         return uploadDocument(currentUsername(), docType, file);
     }
 
-    @PostMapping("/documents/{username}/{docType}")
-    public Map<String, String> uploadDocumentFor(@PathVariable String username,
-                                                   @PathVariable DocumentType docType,
-                                                   @RequestParam("file") MultipartFile file) {
-        requireOwner();
-        return uploadDocument(username, docType, file);
-    }
-
     private Map<String, String> uploadDocument(String username, DocumentType docType, MultipartFile file) {
         if (file == null || file.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "File is required");
@@ -218,12 +210,6 @@ public class KycController {
     @PostMapping("/bank-details")
     public Map<String, String> setOwnBankDetails(@RequestBody BankDetailsRequest req) {
         return saveBankDetails(currentUsername(), req);
-    }
-
-    @PostMapping("/bank-details/{username}")
-    public Map<String, String> setBankDetailsFor(@PathVariable String username, @RequestBody BankDetailsRequest req) {
-        requireOwner();
-        return saveBankDetails(username, req);
     }
 
     private Map<String, String> saveBankDetails(String username, BankDetailsRequest req) {

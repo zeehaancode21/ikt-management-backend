@@ -51,15 +51,6 @@ public class RfiBodySearchService {
                 .replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%";
     }
 
-    public List<Long> idsWithText(String projectName, String raw) {
-        String pattern = buildPattern(raw);
-
-        Set<Long> ids = new LinkedHashSet<>();
-        ids.addAll(emailMessageRepository.findRfiIdsByTextInProject(projectName, pattern)); // every sent / received email
-        ids.addAll(rfiRepository.findIdsByEmailBodyInProject(projectName, pattern));       // the RFI's own first email
-        return new ArrayList<>(ids);
-    }
-
     /**
      * Same search, but across ALL projects ("that RFI about the beam connection" - nobody remembers the project).
      * Returns small rows (RFI id, project, number, subject, status), newest RFI first, at most {@link #MAX_HITS}.

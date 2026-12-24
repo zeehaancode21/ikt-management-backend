@@ -31,7 +31,6 @@ import com.example.backend.entity.RfiPriority;
 import com.example.backend.entity.RfiStatus;
 import com.example.backend.entity.RfiTeamType;
 import com.example.backend.service.RfiAccessService;
-import com.example.backend.service.RfiBodySearchService;
 import com.example.backend.service.RfiGmailSyncService;
 import com.example.backend.service.RfiInboxLinkService;
 import com.example.backend.service.RfiErrors;
@@ -52,10 +51,6 @@ public class RfiController {
     // "Link from Inbox": browse the caller's own filtered inbox and attach chosen mails to an RFI.
     @Autowired
     private RfiInboxLinkService rfiInboxLinkService;
-
-    // "Search RFIs" with the Body switch on: ids of the RFIs whose emails contain the text.
-    @Autowired
-    private RfiBodySearchService rfiBodySearchService;
 
     // Who may act on an RFI (To/CC list). The write routes are already blocked by
     // RfiAccessInterceptor (see WebConfig); this is used here to mark each RFI
@@ -109,24 +104,6 @@ public class RfiController {
             rfi.setEmailBody(null);
         }
         return ResponseEntity.ok(ApiResponse.success(rfis));
-    }
-
-    // ── GET /api/project-status/{projectName}/rfis/search-body?q=... ──
-    /**
-     * "Search RFIs" with the Body switch on: ids of this project's RFIs that have the text in the subject / body of
-     * any of their emails. Ids only (tiny answer); read-only, same people as the RFI list itself.
-     */
-    @GetMapping("/search-body")
-    public ResponseEntity<ApiResponse<List<Long>>> searchRfiBodies(
-            @PathVariable String projectName,
-            @RequestParam("q") String q) {
-        try {
-            return ResponseEntity.ok(ApiResponse.success(rfiBodySearchService.idsWithText(projectName, q)));
-        } catch (ResponseStatusException e) {
-            throw e;
-        } catch (Exception e) {
-            throw RfiErrors.internal("Failed to search inside the emails", e);
-        }
     }
 
     // ── GET /api/project-status/{projectName}/rfis/{id} ──

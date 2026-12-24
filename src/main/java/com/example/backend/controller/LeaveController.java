@@ -403,17 +403,6 @@ public class LeaveController {
         return ResponseEntity.ok(repo.findByEmployeeNameOrderByCreatedDateDesc(employeeName));
     }
 
-    @GetMapping("/employee-details")
-    public ResponseEntity<?> getAllLeavesByEmployee(@RequestParam String employeeName) {
-        if (!isOwnRecordOrManager(employeeName)) {
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).body("Access denied");
-        }
-        return ResponseEntity.ok(repo.findByEmployeeNameAndStatuses(
-                employeeName,
-                List.of(Status.APPROVED, Status.REJECTED, Status.REAPPROVAL_PENDING)
-        ));
-    }
-
     // ── Annual leave quota (24 vs 18 days) ──────────────────────────────
     // Derived from the employee's dateOfJoining on their EmployeeProfile:
     //   • 3+ years of service → 24 days/year
@@ -886,7 +875,7 @@ public class LeaveController {
         if (existingForMonth + requested > MAX_HOURS_PER_MONTH) {
             double remaining = Math.max(0, MAX_HOURS_PER_MONTH - existingForMonth);
             return new ShortLeaveOutcome(false, String.format(
-                    "You've already used %.1f of your %.1f short-leave hours for this month ",
+                    "You've already used %.1f of your %.1f short-leave hours for this month. Remaining: %.1f hour(s).",
                     existingForMonth, MAX_HOURS_PER_MONTH, remaining));
         }
 

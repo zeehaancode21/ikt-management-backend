@@ -6,7 +6,6 @@ import com.example.backend.entity.ChangeOrder;
 
 public interface ChangeOrderService {
     List<ChangeOrder> getChangeOrdersByProjectName(String projectName);
-    ChangeOrder getChangeOrderById(Long id);
     ChangeOrder createChangeOrder(String projectName, ChangeOrder changeOrder);
     ChangeOrder updateChangeOrder(Long id, ChangeOrder changeOrderDetails);
     void deleteChangeOrder(Long id);
